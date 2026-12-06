@@ -637,6 +637,30 @@
     const day = String(now.getDate()).padStart(2, '0');
     return `${now.getFullYear()}-${month}-${day}`;
   }
+  function getGymSettings(storage = root.localStorage) {
+    const defaults = { gymName: 'MaxGym Performance', address: 'Jl. Merdeka No. 18, Bandung', phone: '022-7000-0000', email: '', openingHours: '06:00–22:00' };
+    let settings = {};
+    try { settings = JSON.parse(storage?.getItem('admin_settings') || '{}'); } catch { settings = {}; }
+    if (!settings || typeof settings !== 'object') settings = {};
+    return Object.fromEntries(Object.keys(defaults).map((key) => [key, String(settings[key] ?? defaults[key])]));
+  }
+
+  function renderGymFooters(options = {}) {
+    const doc = options.document || root.document;
+    const settings = getGymSettings(options.storage || root.localStorage);
+    if (!doc?.querySelectorAll) return settings;
+    doc.querySelectorAll('footer.app-footer-note').forEach((footer) => {
+      footer.dataset ||= {};
+      if (!Object.prototype.hasOwnProperty.call(footer.dataset, 'gymFooterOriginal')) {
+        footer.dataset.gymFooterOriginal = footer.innerHTML || '';
+      }
+      const details = [settings.gymName, settings.address, settings.phone, settings.email, settings.openingHours]
+        .filter(Boolean).map(escapeHTML).join(' · ');
+      footer.innerHTML = `${footer.dataset.gymFooterOriginal}<br><span class="gym-footer-details">${details}</span>`;
+    });
+    return settings;
+  }
+
 
   function renderAppHeader() {
     const header = root.document.querySelector('[data-app-header]');
@@ -1372,11 +1396,13 @@
     initHistory,
     initProfile,
   };
+  Object.assign(api, { getGymSettings, renderGymFooters });
   root.MaxGymApp = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
   if (root.document && root.localStorage) {
     initializeStore();
+    renderGymFooters();
     const redirect = guardRoute(root.document.body?.dataset.page);
     if (redirect) root.location.replace(redirect);
     else if (root.document.body?.dataset.page === 'login') initAuthPage();

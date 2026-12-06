@@ -25,7 +25,21 @@ const {
   recordScanAction,
   openAdminModal,
   closeAdminModal,
+  getQrRecords,
+  generateQrForRecord,
+  downloadQrArchive,
+  buildReport,
 } = require('../assets/js/admin.js');
+
+function registerHarnessListener(listeners, type, listener) {
+  const previous = listeners.get(type);
+  if (!previous) { listeners.set(type, listener); return; }
+  listeners.set(type, (event) => {
+    const first = previous(event);
+    const second = listener(event);
+    return first?.then || second?.then ? Promise.all([first, second]) : second ?? first;
+  });
+}
 
 function createStorage() {
   const values = new Map();
@@ -40,7 +54,7 @@ function createAdminHarness(storage, documentOptions = {}) {
   const listeners = new Map();
   const main = {
     dataset: {},
-    addEventListener: (type, listener) => listeners.set(type, listener),
+    addEventListener: (type, listener) => registerHarnessListener(listeners, type, listener),
     querySelector: () => null,
   };
   const document = {
@@ -62,7 +76,7 @@ function createModalHarness(storage, role = 'admin') {
   const listeners = new Map();
   const main = {
     dataset: {},
-    addEventListener: (type, listener) => listeners.set(type, listener),
+    addEventListener: (type, listener) => registerHarnessListener(listeners, type, listener),
     querySelector: () => null,
   };
   const title = { textContent: '' };
@@ -626,20 +640,13 @@ test('buildDummyAdminData seeds employee and member attendance tables', () => {
   }
 });
 
-test('employee QR payload refreshes while remaining parseable', () => {
+test('employee QR payload follows Task 4 lowercase categories', () => {
   const employee = { id: 'EMP-TEST', name: 'Demo Employee' };
-  const first = createEmployeeQrPayload(employee);
-  const second = createEmployeeQrPayload(employee);
-  const parts = second.split(':');
-
-  assert.match(first, /^MAXGYM:EMP:EMP-TEST:\d+$/);
-  assert.match(second, /^MAXGYM:EMP:EMP-TEST:\d+$/);
-  assert.notEqual(first, second);
-  assert.equal(parts[2], employee.id);
-  assert.equal(Number.isFinite(Number(parts[3])), true);
+  assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
+  assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
 });
 
-test('refreshEmployeeQr replaces the stored QR payload and invalidates the previous value', () => {
+test('refreshEmployeeQr preserves stable lowercase payload for unchanged employee', () => {
   const storage = createStorage();
   storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-TEST', name: 'Demo Employee' }]));
 
@@ -647,10 +654,10 @@ test('refreshEmployeeQr replaces the stored QR payload and invalidates the previ
   const second = refreshEmployeeQr('EMP-TEST', storage);
   const employee = JSON.parse(storage.getItem('admin_employees'))[0];
 
-  assert.match(second, /^MAXGYM:EMP:EMP-TEST:\d+$/);
-  assert.notEqual(first, second);
+  assert.equal(second, 'MAXGYM:pegawai:EMP-TEST');
+  assert.equal(first, second);
   assert.equal(employee.qrPayload, second);
-  assert.equal(employee.qrRefreshedAt, Number(second.split(':')[3]));
+  assert.equal(Object.hasOwn(employee, 'qrRefreshedAt'), false);
   assert.equal(refreshEmployeeQr('missing', storage), null);
 });
 
@@ -898,4 +905,190 @@ test('cashier member creation success remains visible after modal closes', () =>
   assert.match(notice.textContent, /berhasil didaftarkan/);
   assert.equal(form.wasReset, true);
   assert.equal(app.loginMember('modal-member@maxgym.id', 'secure123', storage)?.role, 'member');
+});
+
+test('QR identity persists across initialization until explicitly deleted', () => {
+  const storage = createStorage();
+  const employee = buildDummyAdminData(storage).employees[0];
+  const first = generateQrForRecord('Pegawai', employee.id, storage);
+
+  assert.equal(first.payload, `MAXGYM:pegawai:${employee.id}`);
+  buildDummyAdminData(storage);
+  assert.deepEqual(getQrRecords('Pegawai', storage).find((record) => record.recordId === employee.id), first);
+  assert.deepEqual(generateQrForRecord('Pegawai', employee.id, storage), first);
+
+  const remaining = getQrRecords('Pegawai', storage).filter((record) => record.recordId !== employee.id);
+  storage.setItem('admin_qr_records', JSON.stringify(remaining));
+  assert.equal(getQrRecords('Pegawai', storage).some((record) => record.recordId === employee.id), false);
+  const replacement = generateQrForRecord('Pegawai', employee.id, storage);
+  assert.notEqual(replacement.id, first.id);
+  assert.equal(replacement.payload, first.payload);
+});
+
+test('QR download archive includes selected category', async () => {
+  const storage = createStorage();
+  const { employees } = buildDummyAdminData(storage);
+  generateQrForRecord('Pegawai', employees[0].id, storage);
+  const memberId = JSON.parse(storage.getItem('users')).find((user) => user.role === 'member').id_user;
+  generateQrForRecord('Member', memberId, storage);
+  const previousZip = globalThis.JSZip;
+  const previousQrCode = globalThis.QRCode;
+  const previousDocument = globalThis.document;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
+  const files = [];
+  let clicked = false;
+  globalThis.JSZip = class {
+    file(name, contents) { files.push({ name, contents }); }
+    async generateAsync() { return new Blob(['archive']); }
+  };
+  globalThis.QRCode = class {
+    constructor(element, { text }) {
+      element.canvas = { toDataURL: () => `data:image/png;base64,${Buffer.from(text).toString('base64')}` };
+    }
+  };
+  globalThis.QRCode.CorrectLevel = { M: 0 };
+  globalThis.document = {
+    createElement(tag) {
+      if (tag === 'div') return { querySelector(selector) { return selector === 'canvas' ? this.canvas : null; } };
+      return { click() { clicked = true; }, remove() {} };
+    },
+    body: { appendChild() {} },
+  };
+  globalThis.URL.createObjectURL = () => 'blob:qr-archive';
+  globalThis.URL.revokeObjectURL = () => {};
+
+  try {
+    await downloadQrArchive('Pegawai', storage);
+  } finally {
+    globalThis.JSZip = previousZip;
+    globalThis.QRCode = previousQrCode;
+    globalThis.document = previousDocument;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+  }
+
+  assert.equal(clicked, true);
+  assert.ok(files.length > 0);
+  assert.ok(files.every(({ name }) => name.startsWith('pegawai/')));
+  assert.ok(files.some(({ contents }) => String(contents).includes(`MAXGYM:pegawai:${employees[0].id}`)));
+});
+
+test('report cards expose all nine report types', () => {
+  const storage = createStorage();
+  const html = renderAdminModule('reports', { storage });
+  const reports = [
+    ['absen-pegawai', 'Laporan Absen Pegawai'],
+    ['absen-member', 'Laporan Absen Member'],
+    ['absen-member-pt', 'Laporan Absen Member PT'],
+    ['data-pegawai', 'Laporan Data Pegawai'],
+    ['data-member', 'Laporan Data Member'],
+    ['transaksi', 'Laporan Transaksi'],
+    ['keuangan', 'Laporan Keuangan'],
+    ['keseluruhan', 'Laporan Keseluruhan'],
+    ['pencairan-akhir', 'Laporan Pencairan - Laporan Akhir'],
+  ];
+
+  reports.forEach(([type, label]) => {
+    assert.match(html, new RegExp(`data-report-card="${type}"`));
+    assert.ok(html.includes(label), label);
+    assert.match(html, new RegExp(`data-report-date="${type}"`));
+    assert.match(html, new RegExp(`data-action="report-pdf" data-report-type="${type}"`));
+    assert.match(html, new RegExp(`data-action="report-doc" data-report-type="${type}"`));
+    assert.equal(buildReport(type, { date: '2026-12-06' }, storage).title, label);
+  });
+});
+
+test('gym settings appear in public and admin footers', () => {
+  const app = require('../assets/js/app.js');
+  const storage = createStorage();
+  const settings = {
+    gymName: 'MaxGym Test Hall',
+    address: 'Jl. Contoh 10',
+    phone: '08000000000',
+    email: 'info@maxgym.test',
+    openingHours: '07.00-21.00',
+  };
+  storage.setItem('admin_settings', JSON.stringify(settings));
+  const defaults = app.getGymSettings(createStorage());
+  assert.equal(defaults.address, 'Jl. Merdeka No. 18, Bandung');
+  assert.equal(defaults.phone, '022-7000-0000');
+  assert.equal(defaults.openingHours, '06:00–22:00');
+  const footer = { innerHTML: '' };
+  app.renderGymFooters({ document: { querySelectorAll: () => [footer] }, storage });
+
+  assert.deepEqual(app.getGymSettings(storage), settings);
+  const settingsForm = renderAdminModule('settings', { storage, role: 'admin' });
+  const emailField = settingsForm.match(/<input[^>]*name="email"[^>]*>/)?.[0] || '';
+  assert.notEqual(emailField, '');
+  assert.doesNotMatch(emailField, /\brequired\b/);
+  assert.match(footer.innerHTML, /MaxGym Test Hall/);
+  assert.match(footer.innerHTML, /Jl\. Contoh 10/);
+  assert.match(footer.innerHTML, /08000000000/);
+  assert.match(footer.innerHTML, /info@maxgym\.test/);
+  assert.match(footer.innerHTML, /07\.00-21\.00/);
+  ['index.html', 'dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'admin/index.html', 'admin/dashboard.html']
+    .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /<footer class="app-footer-note/));
+});
+
+test('manual Pencairan-Akhir rows are included in both report datasets', () => {
+  const storage = createStorage();
+  storage.setItem('admin_report_pencairan_akhir', JSON.stringify([{
+    id: 'PCA-1', date: '2026-12-06', name: 'Penerima contoh', amount: 125000,
+  }]));
+
+  const finalReport = buildReport('pencairan-akhir', { date: '2026-12-06' }, storage);
+  const overallReport = buildReport('keseluruhan', { date: '2026-12-06' }, storage);
+  assert.equal(finalReport.rows.length, 1);
+  assert.match(finalReport.rows[0].join(' '), /Penerima contoh/);
+  assert.match(finalReport.rows[0].join(' '), /125\.000/);
+  assert.ok(overallReport.rows.some((row) => row.includes('Penerima contoh')));
+});
+
+test('cashier cannot render staff-account or payroll configuration', () => {
+  const storage = createStorage();
+  assert.equal(renderAdminModule('staff', { storage, role: 'kasir' }), '');
+  assert.equal(renderAdminModule('payroll', { storage, role: 'kasir' }), '');
+});
+
+test('QR archive and report failures are shown as errors', async () => {
+  const storage = createStorage();
+  const { listeners } = createAdminHarness(storage);
+  const previousZip = globalThis.JSZip;
+  const qrNotice = { hidden: true, textContent: '', className: '', setAttribute(name, value) { this[name] = value; } };
+  const reportNotice = { hidden: true, textContent: '', className: '', setAttribute(name, value) { this[name] = value; } };
+  const qrCard = { querySelector: () => qrNotice };
+  const reportCard = {
+    querySelector(selector) {
+      if (selector === '[data-report-notice]') return reportNotice;
+      if (selector === '[data-report-date="data-member"]') return { value: '2026-12-06' };
+      return null;
+    },
+  };
+  const makeTarget = (action, card, extra = {}) => ({
+    dataset: { action, ...extra },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-admin-content]') return card;
+      if (selector === '[data-qr-category]' || selector === '[data-report-card]') return card;
+      return null;
+    },
+  });
+
+  delete globalThis.JSZip;
+  try {
+    await listeners.get('click')({ target: makeTarget('download-qr-archive', qrCard, { category: 'Pegawai' }) });
+    await listeners.get('click')({ target: makeTarget('report-pdf', reportCard, { reportType: 'data-member' }) });
+  } finally {
+    globalThis.JSZip = previousZip;
+  }
+
+  assert.equal(qrNotice.hidden, false);
+  assert.match(qrNotice.textContent, /Pustaka ZIP tidak tersedia/);
+  assert.equal(qrNotice.role, 'alert');
+  assert.doesNotMatch(qrNotice.textContent, /berhasil/i);
+  assert.equal(reportNotice.hidden, false);
+  assert.match(reportNotice.textContent, /Jendela laporan tidak dapat dibuka/);
+  assert.equal(reportNotice.role, 'alert');
+  assert.doesNotMatch(reportNotice.textContent, /berhasil/i);
 });

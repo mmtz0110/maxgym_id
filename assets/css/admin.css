@@ -354,6 +354,40 @@ body[data-page="admin-dashboard"] {
 .admin-scanner-feedback.is-error { color: #8f1d2c !important; background: #fff1f2; }
 .admin-scanner-note { color: #5f6b7b !important; font-size: 12px; }
 
+.admin-qr-grid,
+.admin-report-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; min-width: 0; }
+.admin-qr-category,
+.admin-report-card { min-width: 0; }
+.admin-qr-category__actions,
+.admin-qr-record__actions,
+.admin-report-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-qr-records,
+.admin-pencairan-rows { display: grid; gap: 12px; min-width: 0; }
+.admin-qr-record { display: grid; justify-items: start; gap: 10px; min-width: 0; padding: 14px 0; border-top: 1px solid #e5e9ef; }
+.admin-qr-record__identity { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; width: 100%; }
+.admin-qr-record__identity span { color: #5f6b7b; overflow-wrap: anywhere; }
+.admin-qr-record code { max-width: 100%; color: #111827; overflow-wrap: anywhere; }
+.admin-qr-edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; width: 100%; }
+.admin-qr-edit .admin-field { min-width: 0; }
+.admin-qr-record__notice:empty { display: none; }
+.admin-qr-fallback { min-width: 0; color: #8f1d2c !important; background: #fff1f2; overflow-wrap: anywhere; }
+.admin-qr-fallback p { margin: 0; }
+.admin-report-intro { display: flex; grid-column: 1 / -1; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; }
+.admin-report-intro h2 { margin: 0; color: #111827; font: 800 24px "Barlow Condensed", sans-serif; }
+.admin-report-intro p { margin: 4px 0 0; color: #5f6b7b; }
+.admin-report-card { display: grid; align-content: start; gap: 12px; }
+.admin-report-card .admin-section-heading { margin-bottom: 0; }
+.admin-report-card .admin-field { width: min(100%, 300px); }
+.admin-report-card__actions { margin-top: 4px; }
+.admin-report-notice { margin: 0 !important; color: #166534 !important; font-weight: 700; }
+.admin-report-notice[hidden] { display: none; }
+.admin-pencairan-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px; padding-top: 12px; border-top: 1px solid #e5e9ef; }
+.admin-pencairan-form .admin-button { grid-column: 1 / -1; justify-self: start; }
+.admin-pencairan-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e5e9ef; }
+.admin-pencairan-row span { min-width: 0; overflow-wrap: anywhere; }
+.admin-notice--error { color: #8f1d2c !important; background: #fff1f2; }
+.admin-workspace > .app-footer-note { margin: 0; padding: 18px 24px 24px; text-align: left; }
+
 @media print {
   @page { margin: 14mm; }
   body * { visibility: hidden !important; }
@@ -460,6 +494,21 @@ body[data-page="admin-dashboard"] {
   .admin-table .admin-row-actions::before { content: "Aksi"; }
   .admin-product-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .admin-product-row button { grid-column: 2; }
+}
+
+@media (max-width: 767px) {
+  .admin-qr-grid,
+  .admin-report-grid { grid-template-columns: minmax(0, 1fr); }
+  .admin-report-intro { grid-column: auto; }
+  .admin-qr-code { width: min(220px, 100%); min-width: 0; }
+  .admin-qr-edit,
+  .admin-pencairan-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-pencairan-form .admin-button { grid-column: auto; }
+  .admin-qr-category__actions > button,
+  .admin-report-card__actions > button { flex: 1 1 130px; min-height: 44px; }
+  .admin-pencairan-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .admin-pencairan-row button { grid-column: 1 / -1; justify-self: start; }
+  .admin-workspace > .app-footer-note { padding: 18px 12px 24px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
