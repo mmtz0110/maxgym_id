@@ -54,7 +54,7 @@
         email: 'admin@maxgym.id',
         alamat: '',
         password: 'admin123',
-        role: 'admin',
+        role: 'super_admin',
         status_akun: 'aktif',
         created_at: '2026-11-01T08:00:00.000Z',
       },
@@ -68,7 +68,7 @@
         email: 'kasir@maxgym.id',
         alamat: '',
         password: 'kasir123',
-        role: 'admin',
+        role: 'kasir',
         status_akun: 'aktif',
         created_at: '2026-11-01T08:00:00.000Z',
       },
@@ -122,6 +122,29 @@
     ],
   };
 
+  function normalizeAdminRole(role) {
+    const normalized = String(role || '').trim().toLowerCase();
+    if (normalized === 'super_admin' || normalized === 'admin') return 'super_admin';
+    if (normalized === 'kasir') return 'kasir';
+    return null;
+  }
+
+  function getAdminModules(role) {
+    const normalizedRole = normalizeAdminRole(role);
+    const kasirModules = [
+      'dashboard', 'employee-attendance', 'member-attendance', 'scanner', 'members',
+      'products', 'cashier', 'transactions', 'qr', 'reports', 'expenses', 'settings',
+    ];
+    if (normalizedRole === 'kasir') return [...kasirModules];
+    if (normalizedRole === 'super_admin') return [...kasirModules, 'employees', 'payroll', 'staff'];
+    return [];
+  }
+
+  function canAccessAdminModule(role, moduleId) {
+    const canonicalModule = moduleId === 'overview' ? 'dashboard' : moduleId;
+    return getAdminModules(role).includes(canonicalModule);
+  }
+
   function initializeStore(storage = root.localStorage) {
     if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
     Object.entries(DEMO_DATA).forEach(([key, value]) => {
@@ -130,6 +153,12 @@
     const users = JSON.parse(storage.getItem('users') || '[]');
     DEMO_DATA.users.forEach((demoUser) => {
       if (!users.some((user) => user.id_user === demoUser.id_user)) users.push(demoUser);
+    });
+    users.forEach((user) => {
+      const demoUser = DEMO_DATA.users.find((demo) =>
+        demo.id_user === user.id_user || String(demo.email).toLowerCase() === String(user.email || '').toLowerCase()
+      );
+      if (demoUser) user.role = demoUser.role;
     });
     storage.setItem('users', JSON.stringify(users));
   }
@@ -163,13 +192,15 @@
     if (!page || page === 'login' || page === 'admin-login' || page === 'admin-dashboard') return null;
     const session = getSession(storage);
     if (!session) return 'index.html';
-    if (page === 'admin' && session.role !== 'admin') return 'dashboard.html';
+    if (page === 'admin' && !normalizeAdminRole(session.role)) return 'dashboard.html';
     return null;
   }
 
-  function guardAdminRoute(session, pageRole = 'admin') {
-    if (!session || session.role !== pageRole) return 'index.html';
-    return null;
+  function guardAdminRoute(session, allowedRoles = ['super_admin', 'kasir']) {
+    const role = normalizeAdminRole(session?.role);
+    if (!role) return 'index.html';
+    const allowed = Array.isArray(allowedRoles) ? allowedRoles : [allowedRoles];
+    return allowed.some((allowedRole) => normalizeAdminRole(allowedRole) === role) ? null : 'index.html';
   }
 
   function logout(storage = root.localStorage) {
@@ -294,7 +325,7 @@
   }
 
   function requireAdmin(admin) {
-    if (!admin || admin.role !== 'admin') throw new Error('Aksi ini hanya untuk admin.');
+    if (!admin || !normalizeAdminRole(admin.role)) throw new Error('Aksi ini hanya untuk admin.');
   }
 
   function approveTransaction(transactionId, admin, storage = root.localStorage, today = new Date().toISOString().slice(0, 10)) {
@@ -1267,6 +1298,9 @@
     getSession,
     guardRoute,
     guardAdminRoute,
+    normalizeAdminRole,
+    getAdminModules,
+    canAccessAdminModule,
     logout,
     registerUser,
     getMemberGym,

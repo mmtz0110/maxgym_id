@@ -1,6 +1,9 @@
 (function (root) {
   function resolveAdminDestination(session) {
-    return session && session.role === 'admin' ? 'dashboard.html' : null;
+    const app = root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
+    return app && typeof app.normalizeAdminRole === 'function'
+      && app.normalizeAdminRole(session?.role)
+      ? 'dashboard.html' : null;
   }
 
   function loginAdmin(email, password, storage = root.localStorage) {
@@ -27,8 +30,10 @@
   }
 
   const ADMIN_MODULES = [
+    'dashboard',
     'overview',
     'employee-attendance',
+    'scanner',
     'member-attendance',
     'employees',
     'members',
@@ -43,32 +48,66 @@
     'settings',
   ];
 
+  function getApp(options = {}) {
+    return options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
+  }
+
+  function normalizeAdminRole(role) {
+    const app = getApp();
+    return app && typeof app.normalizeAdminRole === 'function'
+      ? app.normalizeAdminRole(role)
+      : (role === 'kasir' ? 'kasir' : (role === 'super_admin' || role === 'admin' ? 'super_admin' : null));
+  }
+
+  function getAdminModules(role) {
+    const app = getApp();
+    return app && typeof app.getAdminModules === 'function'
+      ? app.getAdminModules(role)
+      : [];
+  }
+
+  function canAccessAdminModule(role, moduleId) {
+    const app = getApp();
+    if (app && typeof app.canAccessAdminModule === 'function') {
+      return app.canAccessAdminModule(role, moduleId);
+    }
+    const canonicalModule = moduleId === 'overview' ? 'dashboard' : moduleId;
+    const normalizedRole = normalizeAdminRole(role);
+    if (normalizedRole === 'kasir') return getAdminModules(normalizedRole).includes(canonicalModule);
+    if (normalizedRole === 'super_admin') return true;
+    return false;
+  }
+
   function isValidAdminModule(moduleId) {
     return typeof moduleId === 'string' && ADMIN_MODULES.includes(moduleId);
   }
 
   function switchAdminModule(moduleId, options = {}) {
     if (!isValidAdminModule(moduleId)) return false;
+    const canonicalModule = moduleId === 'overview' ? 'dashboard' : moduleId;
+    if (options.role && !canAccessAdminModule(options.role, canonicalModule)) return false;
 
     const doc = options.document || root.document;
     if (doc) {
       doc.querySelectorAll('[data-admin-module-panel]').forEach((panel) => {
-        panel.hidden = panel.dataset.adminModulePanel !== moduleId;
+        panel.hidden = panel.dataset.adminModulePanel !== canonicalModule
+          && !(canonicalModule === 'dashboard' && panel.dataset.adminModulePanel === 'overview');
       });
       doc.querySelectorAll('[data-admin-module]').forEach((button) => {
-        const active = button.dataset.adminModule === moduleId;
+        const buttonModule = button.dataset.adminModule === 'overview' ? 'dashboard' : button.dataset.adminModule;
+        const active = buttonModule === canonicalModule;
         button.classList.toggle('is-active', active);
         button.setAttribute('aria-current', active ? 'page' : 'false');
       });
       const title = doc.querySelector('[data-admin-module-title]');
-      const activeButton = doc.querySelector(`[data-admin-module="${moduleId}"]`);
-      if (title) title.textContent = activeButton?.dataset.moduleLabel || moduleId;
+      const activeButton = doc.querySelector(`[data-admin-module="${canonicalModule}"]`) || doc.querySelector('[data-admin-module="overview"]');
+      if (title) title.textContent = activeButton?.dataset.moduleLabel || canonicalModule;
     }
 
     if (Object.prototype.hasOwnProperty.call(options, 'location') && options.location?.hash !== undefined) {
-      options.location.hash = `module=${moduleId}`;
+      options.location.hash = `module=${canonicalModule}`;
     } else if (!Object.prototype.hasOwnProperty.call(options, 'location') && root.location && root.location.hash !== undefined) {
-      root.location.hash = `module=${moduleId}`;
+      root.location.hash = `module=${canonicalModule}`;
     }
     return true;
   }
@@ -84,12 +123,18 @@
       : null;
     const redirect = app && typeof app.guardAdminRoute === 'function'
       ? app.guardAdminRoute(session)
-      : (!session || session.role !== 'admin' ? 'index.html' : null);
+      : (!session || !normalizeAdminRole(session.role) ? 'index.html' : null);
     if (redirect) {
       if (options.location) options.location.replace(redirect);
       else root.location?.replace(redirect);
       return false;
     }
+
+    const role = normalizeAdminRole(session?.role);
+    doc.querySelectorAll('[data-admin-module]').forEach((button) => {
+      const moduleId = button.dataset.adminModule === 'overview' ? 'dashboard' : button.dataset.adminModule;
+      button.hidden = role ? !canAccessAdminModule(role, moduleId) : false;
+    });
 
     const menuButton = doc.querySelector('[data-admin-menu]');
     const sidebar = doc.querySelector('[data-admin-sidebar]');
@@ -124,7 +169,7 @@
 
     doc.querySelectorAll('[data-admin-module]').forEach((button) => {
       button.addEventListener('click', () => {
-        switchAdminModule(button.dataset.adminModule, { document: doc, location: null });
+        switchAdminModule(button.dataset.adminModule, { role, document: doc, location: null });
         setSidebarOpen(false);
         menuButton?.focus?.();
       });
@@ -132,12 +177,13 @@
 
     const hashModule = root.location?.hash?.match(/^#module=(.+)$/)?.[1];
     switchAdminModule(isValidAdminModule(hashModule) ? hashModule : 'overview', {
+      role,
       document: doc,
       location: null,
     });
 
     const name = doc.querySelector('[data-admin-name]');
-    if (name) name.textContent = session.nama_lengkap || (session.role === 'admin' ? 'Admin' : 'Pengguna');
+    if (name) name.textContent = session.nama_lengkap || (normalizeAdminRole(session.role) ? 'Admin' : 'Pengguna');
     initAdminModules(options, session);
 
     doc.querySelectorAll('[data-admin-logout]').forEach((button) => {
@@ -690,6 +736,7 @@
       if (!form) return;
       event.preventDefault();
       const moduleId = form.dataset.adminForm;
+      if (moduleId && !canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       const values = valuesFromForm(form);
       if (moduleId === 'settings') {
         const settings = readAdminValue(storage, ADMIN_STORAGE_KEYS.settings, {});
@@ -731,7 +778,8 @@
     main.addEventListener('click', (event) => {
       const target = event.target.closest?.('[data-action], [data-go-module]');
       if (!target) return;
-      const moduleId = target.dataset.module || main.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel;
+      const moduleId = target.dataset.module || target.dataset.goModule || main.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel;
+      if (moduleId && !canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       const currentContainer = target.closest('[data-admin-content]');
       if (target.dataset.goModule) {
         const button = (options.document || root.document).querySelector(`[data-admin-module="${target.dataset.goModule}"]`);
@@ -922,6 +970,9 @@
     buildReceipt,
     printReceipt,
     ADMIN_MODULES,
+    normalizeAdminRole,
+    getAdminModules,
+    canAccessAdminModule,
   };
   root.MaxGymAdmin = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -15,6 +15,9 @@ const {
   refreshEmployeeQr,
   buildReceipt,
   printReceipt,
+  normalizeAdminRole,
+  getAdminModules,
+  canAccessAdminModule,
 } = require('../assets/js/admin.js');
 
 function createStorage() {
@@ -94,7 +97,7 @@ test('admin login accepts admin credentials and redirects relative to the login 
   formListeners.get('submit')({ preventDefault() {} });
 
   assert.deepEqual(location.destinations, ['dashboard.html']);
-  assert.equal(app.getSession(storage).role, 'admin');
+  assert.equal(app.getSession(storage).role, 'super_admin');
 });
 
 test('existing admin sessions redirect to dashboard.html relative to the login page', () => {
@@ -123,6 +126,31 @@ test('new admin-managed member records wait for approval and edits preserve stat
   assert.equal(active.role, 'member');
   assert.equal(active.status_akun, 'aktif');
   assert.equal(active.password, 'secret');
+});
+
+test('kasir cannot access restricted admin modules', () => {
+  assert.equal(canAccessAdminModule('kasir', 'employees'), false);
+  assert.equal(canAccessAdminModule('kasir', 'payroll'), false);
+  assert.equal(canAccessAdminModule('kasir', 'staff'), false);
+  assert.equal(canAccessAdminModule('kasir', 'dashboard'), true);
+  assert.equal(canAccessAdminModule('super_admin', 'employees'), true);
+  assert.equal(canAccessAdminModule('super_admin', 'payroll'), true);
+  assert.equal(canAccessAdminModule('super_admin', 'staff'), true);
+  assert.equal(normalizeAdminRole('kasir'), 'kasir');
+  assert.deepEqual(getAdminModules('kasir'), [
+    'dashboard', 'employee-attendance', 'member-attendance', 'scanner', 'members',
+    'products', 'cashier', 'transactions', 'qr', 'reports', 'expenses', 'settings',
+  ]);
+});
+
+test('kasir cannot activate restricted modules by direct selection', () => {
+  const location = { hash: '' };
+  assert.equal(switchAdminModule('employees', { role: 'kasir', location }), false);
+  assert.equal(switchAdminModule('payroll', { role: 'kasir', location }), false);
+  assert.equal(switchAdminModule('staff', { role: 'kasir', location }), false);
+  assert.equal(location.hash, '');
+  assert.equal(switchAdminModule('dashboard', { role: 'kasir', location }), true);
+  assert.equal(location.hash, 'module=dashboard');
 });
 
 test('switchAdminModule rejects unknown modules', () => {

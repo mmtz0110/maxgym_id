@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { initializeStore, login, loginMember, guardRoute, guardAdminRoute, logout, updateQueryString, shouldHideHeader } = require('../assets/js/app.js');
+const { initializeStore, login, loginMember, getSession, guardRoute, guardAdminRoute, normalizeAdminRole, getAdminModules, canAccessAdminModule, logout, updateQueryString, shouldHideHeader } = require('../assets/js/app.js');
 
 function createStorage() {
   const values = new Map();
@@ -18,18 +18,48 @@ test('store seeds five accounts with two admin users', () => {
   const users = JSON.parse(storage.getItem('users'));
   const members = JSON.parse(storage.getItem('member_gym'));
   const promos = JSON.parse(storage.getItem('promo'));
-  const adminUsers = users.filter((user) => user.role === 'admin');
+  const adminUsers = users.filter((user) => ['super_admin', 'kasir'].includes(user.role));
 
   assert.equal(users.length, 5);
+  assert.equal(users.filter((user) => user.role === 'super_admin').length, 1);
+  assert.equal(users.filter((user) => user.role === 'kasir').length, 1);
   assert.equal(adminUsers.length, 2);
   assert.equal(members.length, 3);
   assert.equal(promos.length, 1);
+});
+
+test('migrates demo roles idempotently', () => {
+  const storage = createStorage();
+  storage.setItem('users', JSON.stringify([
+    { id_user: 'USR-004', email: 'old-admin@example.id', role: 'admin' },
+    { id_user: 'USR-005', email: 'old-kasir@example.id', role: 'admin' },
+    { id_user: 'USR-999', email: 'custom@maxgym.id', role: 'manager' },
+  ]));
+
+  initializeStore(storage);
+
+  let users = JSON.parse(storage.getItem('users'));
+  assert.equal(users.find((user) => user.id_user === 'USR-004').role, 'super_admin');
+  assert.equal(users.find((user) => user.id_user === 'USR-005').role, 'kasir');
+  assert.equal(users.find((user) => user.id_user === 'USR-999').role, 'manager');
+
+  initializeStore(storage);
+  users = JSON.parse(storage.getItem('users'));
+  assert.equal(users.find((user) => user.id_user === 'USR-004').role, 'super_admin');
+  assert.equal(users.find((user) => user.id_user === 'USR-005').role, 'kasir');
+
+  assert.equal(normalizeAdminRole('super_admin'), 'super_admin');
+  assert.equal(normalizeAdminRole('kasir'), 'kasir');
+  assert.equal(normalizeAdminRole('admin'), 'super_admin');
+  assert.equal(normalizeAdminRole('member'), null);
 });
 
 test('admin route guard allows admins and rejects guests or members', () => {
   assert.equal(guardAdminRoute(null), 'index.html');
   assert.equal(guardAdminRoute({ role: 'member' }), 'index.html');
   assert.equal(guardAdminRoute({ role: 'admin' }), null);
+  assert.equal(guardAdminRoute({ role: 'super_admin' }), null);
+  assert.equal(guardAdminRoute({ role: 'kasir' }), null);
 });
 
 test('member guard does not redirect the private admin login or dashboard', () => {
