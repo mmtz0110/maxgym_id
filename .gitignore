@@ -1,0 +1,32 @@
+# --- Folder & Konfigurasi AI Agent Skills ---
+.taste-skill/
+anti-slop/
+.agents/
+.claude/
+.cursor/
+.windsurf/
+.github/skills/
+skills-lock.json
+
+# --- File Instruksi / Guardrails Internal AI ---
+instruction.md
+orchestrator.md
+DESIGN.md
+
+# --- Dokumen PDF Blueprint ---
+*.pdf
+
+# --- Dependensi & Log Pengujian ---
+node_modules/
+npm-debug.log*
+.nyc_output/
+coverage/
+
+# --- File Sistem & Editor (Linux / macOS / Windows) ---
+.DS_Store
+Thumbs.db
+*~
+*.swp
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

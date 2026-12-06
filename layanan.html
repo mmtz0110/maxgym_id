@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="id" data-type="software" data-radius="soft" data-buttons="solid" data-motion="quiet">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111827">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="description" content="Pilih pendaftaran gym, perpanjangan, atau layanan personal trainer MaxGym.">
+  <meta property="og:title" content="Layanan | MaxGym Mobile">
+  <meta property="og:description" content="Pilih keanggotaan gym atau personal trainer MaxGym.">
+  <title>Layanan | MaxGym Mobile</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <link href="assets/css/style.css" rel="stylesheet">
+</head>
+<body data-page="layanan">
+  <a class="skip-link" href="#main-content">Lewati ke konten utama</a>
+  <div class="app-shell" data-app-shell>
+    <header class="app-header" data-app-header></header>
+    <main class="page-content" id="main-content" tabindex="-1">
+      <div class="page-heading-row">
+        <div><p class="eyebrow mb-1">PILIH KEBUTUHAN LATIHAN</p><h1 class="page-title">Layanan</h1><p class="page-kicker">Pilih durasi, periksa rincian, lalu kirim pembayaran.</p></div>
+      </div>
+
+      <div class="service-switch" role="group" aria-label="Jenis layanan">
+        <button type="button" data-service-tab="gym" aria-pressed="true"><i class="bi bi-activity me-1" aria-hidden="true"></i>Gym</button>
+        <button type="button" data-service-tab="pt" aria-pressed="false"><i class="bi bi-person-workspace me-1" aria-hidden="true"></i>Personal Trainer</button>
+      </div>
+      <div id="service-message" class="form-message" role="status" aria-live="polite"></div>
+
+      <section id="gym-panel" data-service-panel="gym" aria-labelledby="gym-panel-title">
+        <h2 class="visually-hidden" id="gym-panel-title">Pendaftaran dan perpanjangan gym</h2>
+        <div class="sub-switch" role="group" aria-label="Jenis transaksi gym">
+          <button type="button" data-gym-mode="new" aria-pressed="true">Daftar baru</button>
+          <button type="button" data-gym-mode="extend" aria-pressed="false">Perpanjang</button>
+        </div>
+        <div class="surface-card surface-card--pad">
+          <div class="d-flex align-items-center justify-content-between gap-3 mb-3">
+            <div><span class="eyebrow">GYM REGULER</span><h2 class="section-title mt-1" id="gym-mode-title">Pendaftaran baru</h2></div>
+            <span class="status-tag status-tag--active"><i class="bi bi-check-circle" aria-hidden="true"></i>Rp200.000 / bulan</span>
+          </div>
+          <div class="duration-control">
+            <button type="button" class="step-button" data-step-target="gym-months" data-step="-1" aria-label="Kurangi durasi satu bulan">−</button>
+            <div class="field-group mb-0">
+              <label class="form-label" for="gym-months">Durasi (bulan)</label>
+              <input class="form-control" id="gym-months" name="durasi_bulan" type="number" min="1" step="1" value="1" inputmode="numeric">
+            </div>
+            <button type="button" class="step-button" data-step-target="gym-months" data-step="1" aria-label="Tambah durasi satu bulan">+</button>
+          </div>
+        </div>
+
+        <section class="section-block" aria-labelledby="gym-cost-title">
+          <div class="price-breakdown">
+            <h2 class="breakdown-title" id="gym-cost-title">Rincian biaya</h2>
+            <div class="breakdown-row"><span id="gym-base-label">Tarif keanggotaan</span><strong id="gym-base-cost">Rp200.000</strong></div>
+            <div class="breakdown-row" id="gym-admin-row"><span>Biaya admin pendaftaran</span><strong id="gym-admin-cost">Rp50.000</strong></div>
+            <div class="breakdown-row" id="gym-extend-row" hidden><span>Biaya registrasi extend</span><strong id="gym-extend-cost">Rp0</strong></div>
+            <div class="breakdown-row" id="gym-rereg-row" hidden><span>Daftar ulang, termasuk bulan pertama</span><strong id="gym-rereg-cost">Rp0</strong></div>
+            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="gym-total-cost">Rp250.000</strong></div>
+            <p class="breakdown-note" id="gym-cost-note">Biaya admin gratis untuk pendaftaran 3 bulan.</p>
+          </div>
+        </section>
+        <button class="btn btn-primary btn-block mt-3" type="button" data-checkout="gym">Lanjut ke pembayaran gym</button>
+      </section>
+
+      <section id="pt-panel" data-service-panel="pt" aria-labelledby="pt-panel-title" hidden>
+        <h2 class="visually-hidden" id="pt-panel-title">Pilihan personal trainer</h2>
+        <div id="pt-locked" class="alert alert-warning" role="status" hidden>
+          <strong>Gym harus aktif untuk memilih PT.</strong>
+          <span class="d-block mt-1">Perpanjang gym lebih dulu, lalu pilih layanan Personal Trainer.</span>
+          <button class="btn btn-dark btn-sm mt-2" type="button" data-locked-extend>Perpanjang gym</button>
+        </div>
+        <div id="pt-options">
+          <div class="plan-list" role="radiogroup" aria-label="Paket Personal Trainer">
+            <label class="plan-option">
+              <input type="radio" name="jenis_paket_pt" value="bulanan" checked>
+              <span><strong>PT bulanan</strong><small>Rp800.000 per bulan. Durasi bebas, tanpa bonus gym.</small></span>
+            </label>
+            <label class="plan-option">
+              <input type="radio" name="jenis_paket_pt" value="paket_3">
+              <span><strong>Paket PT 3 bulan</strong><small>Rp2.400.000. Termasuk bonus 1 bulan keanggotaan gym setelah disetujui admin.</small></span>
+            </label>
+            <label class="plan-option">
+              <input type="radio" name="jenis_paket_pt" value="paket_4">
+              <span><strong>Paket PT 4 bulan</strong><small>Rp3.000.000 setelah diskon Rp200.000. Termasuk bonus 1 bulan gym setelah disetujui admin.</small></span>
+            </label>
+          </div>
+          <div class="surface-card surface-card--pad mt-3" id="pt-month-control">
+            <div class="duration-control">
+              <button type="button" class="step-button" data-step-target="pt-months" data-step="-1" aria-label="Kurangi durasi PT satu bulan">−</button>
+              <div class="field-group mb-0">
+                <label class="form-label" for="pt-months">Durasi PT bulanan</label>
+                <input class="form-control" id="pt-months" name="pt_durasi_bulan" type="number" min="1" step="1" value="1" inputmode="numeric">
+              </div>
+              <button type="button" class="step-button" data-step-target="pt-months" data-step="1" aria-label="Tambah durasi PT satu bulan">+</button>
+            </div>
+          </div>
+          <div class="price-breakdown mt-3">
+            <h2 class="breakdown-title">Rincian biaya PT</h2>
+            <div class="breakdown-row"><span>Tarif layanan</span><strong id="pt-base-cost">Rp800.000</strong></div>
+            <div class="breakdown-row" id="pt-discount-row" hidden><span>Potongan diskon</span><strong id="pt-discount-cost">Rp0</strong></div>
+            <div class="breakdown-row"><span>Bonus gym setelah validasi</span><strong id="pt-bonus">0 bulan</strong></div>
+            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="pt-total-cost">Rp800.000</strong></div>
+          </div>
+          <button class="btn btn-primary btn-block mt-3" type="button" data-checkout="pt">Lanjut ke pembayaran PT</button>
+        </div>
+      </section>
+    </main>
+    <footer class="app-footer-note" role="contentinfo">Bukti pembayaran hanya disimpan sebagai simulasi di browser ini.</footer>
+    <nav class="bottom-nav" aria-label="Navigasi utama">
+      <a class="bottom-nav-link" href="dashboard.html"><i class="bi bi-house-door" aria-hidden="true"></i><span>Beranda</span></a>
+      <a class="bottom-nav-link" href="layanan.html" aria-current="page"><i class="bi bi-activity" aria-hidden="true"></i><span>Layanan</span></a>
+      <a class="bottom-nav-link" href="riwayat.html"><i class="bi bi-receipt" aria-hidden="true"></i><span>Riwayat</span></a>
+      <a class="bottom-nav-link" href="profil.html"><i class="bi bi-person" aria-hidden="true"></i><span>Profil</span></a>
+    </nav>
+  </div>
+
+  <div class="modal fade" id="checkout-modal" tabindex="-1" aria-labelledby="checkout-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content">
+        <form id="checkout-form">
+          <div class="modal-header"><h2 class="modal-title" id="checkout-title">Pembayaran</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+          <div class="modal-body">
+            <p class="muted small mb-3">Pilih metode pembayaran dan lampirkan bukti. Tidak ada pembayaran sungguhan yang diproses.</p>
+            <fieldset class="mb-3">
+              <legend class="form-label">Metode pembayaran</legend>
+              <label class="plan-option mb-2"><input type="radio" name="metode_bayar" value="transfer" checked><span><strong>Transfer bank</strong><small>Simulasi pembayaran transfer.</small></span></label>
+              <label class="plan-option"><input type="radio" name="metode_bayar" value="tunai"><span><strong>Tunai di kasir</strong><small>Pembayaran dicatat untuk validasi kasir.</small></span></label>
+            </fieldset>
+            <div class="field-group" id="proof-field">
+              <label class="form-label" for="payment-proof">Bukti pembayaran</label>
+              <div class="file-drop"><input class="form-control" id="payment-proof" type="file" accept="image/*,.pdf"><small>Nama file dicatat lokal. File tidak diunggah ke server.</small></div>
+            </div>
+            <div id="checkout-message" class="form-message" role="status" aria-live="polite"></div>
+          </div>
+          <div class="modal-footer"><button class="btn btn-outline-dark" type="button" data-bs-dismiss="modal">Kembali</button><button class="btn btn-primary" type="submit">Kirim untuk validasi</button></div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
+  <script src="assets/js/tarif.js" defer></script>
+  <script src="assets/js/app.js" defer></script>
+</body>
+</html>

@@ -26,9 +26,9 @@ Syarat PT dan harga mengikuti aturan pada prototype: gym harus aktif untuk memil
 
 ## Tampilan
 
-- Ponsel: shell maksimal 480px dengan navigasi bawah.
+- Ponsel: shell memenuhi lebar layar dengan navigasi bawah.
 - Tablet mulai 768px: konten disusun dalam dua kolom.
-- Desktop mulai 1024px: workspace lebih lebar dengan navigasi samping.
+- Desktop mulai 1024px: workspace memenuhi lebar layar tanpa celah samping dan dengan navigasi samping.
 
 ## Menjalankan demo
 
@@ -38,7 +38,7 @@ Perlu Python 3 untuk menjalankan server statis. Dari folder project, jalankan:
 python3 -m http.server 8000
 ```
 
-Buka [http://localhost:8000/index.html](http://localhost:8000/index.html). Gunakan origin dan browser yang sama untuk semua halaman karena state demo disimpan di `localStorage`.
+Buka [halaman member](http://localhost:8000/index.html) untuk login atau pendaftaran publik. Buka [halaman login admin](http://localhost:8000/admin/) secara terpisah untuk operasional admin atau kasir. Gunakan origin dan browser yang sama untuk semua halaman karena state demo disimpan di `localStorage`.
 
 ## Akun demo
 
@@ -47,7 +47,10 @@ Buka [http://localhost:8000/index.html](http://localhost:8000/index.html). Gunak
 | Member aktif | `rizky@maxgym.id` | `rizky123` | Gym aktif dan akses PT |
 | Member expired 1-3 bulan | `nadia@maxgym.id` | `nadia123` | Uji biaya extend Rp25.000 |
 | Member expired lebih dari 3 bulan | `budi@maxgym.id` | `budi123` | Uji daftar ulang Rp250.000 |
-| Admin atau kasir | `admin@maxgym.id` | `admin123` | Validasi dan kelola data demo |
+| Admin | `admin@maxgym.id` | `admin123` | Validasi dan kelola data melalui `/admin/` |
+| Kasir | `kasir@maxgym.id` | `kasir123` | Operasional kasir melalui `/admin/` |
+
+Struk transaksi dapat dicetak dari panel admin dengan tombol cetak. Cetak menggunakan dialog Print bawaan browser; hasil bergantung pada dukungan printer dan pengaturan browser.
 
 ## Batas demo
 

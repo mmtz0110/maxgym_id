@@ -1,0 +1,423 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+  resolveAdminDestination,
+  loginAdmin,
+  initAdminLogin,
+  buildMemberRecord,
+  isValidAdminModule,
+  switchAdminModule,
+  buildDummyAdminData,
+  renderAdminModule,
+  createEmployeeQrPayload,
+  refreshEmployeeQr,
+  buildReceipt,
+  printReceipt,
+} = require('../assets/js/admin.js');
+
+function createStorage() {
+  const values = new Map();
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+function createAdminHarness(storage, documentOptions = {}) {
+  const listeners = new Map();
+  const main = {
+    dataset: {},
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    querySelector: () => null,
+  };
+  const document = {
+    body: { dataset: { page: 'admin-dashboard' } },
+    querySelector: (selector) => selector === '#admin-main' ? main : null,
+    querySelectorAll: () => [],
+    createElement: documentOptions.createElement || (() => ({ click() {} })),
+  };
+  const app = {
+    getSession: () => ({ role: 'admin', id_user: 'USR-004' }),
+    guardAdminRoute: () => null,
+  };
+
+  require('../assets/js/admin.js').initAdminShell({ document, storage, app });
+  return { listeners, main, document };
+}
+
+test('admin login dispatch rejects member credentials', () => {
+  assert.equal(resolveAdminDestination({ role: 'member' }), null);
+});
+
+test('admin login dispatch sends admins to dashboard', () => {
+  assert.equal(resolveAdminDestination({ role: 'admin' }), 'dashboard.html');
+});
+
+test('admin login rejects member sessions and clears them', () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+
+  const session = loginAdmin('rizky@maxgym.id', 'rizky123', storage);
+
+  assert.equal(session, null);
+  assert.equal(app.getSession(storage), null);
+});
+
+test('admin login accepts admin credentials and redirects relative to the login page', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  const location = { destinations: [], assign(destination) { this.destinations.push(destination); } };
+  const formListeners = new Map();
+  const inputs = {
+    '#admin-email': { value: 'admin@maxgym.id' },
+    '#admin-password': { value: 'admin123' },
+    '#admin-login-message': { textContent: '', className: '' },
+  };
+  const document = {
+    querySelector: (selector) => selector === '#admin-login-form'
+      ? { addEventListener: (type, listener) => formListeners.set(type, listener) }
+      : inputs[selector] || null,
+    querySelectorAll: () => [],
+  };
+
+  initAdminLogin({ document, storage, app, location });
+  formListeners.get('submit')({ preventDefault() {} });
+
+  assert.deepEqual(location.destinations, ['dashboard.html']);
+  assert.equal(app.getSession(storage).role, 'admin');
+});
+
+test('existing admin sessions redirect to dashboard.html relative to the login page', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  loginAdmin('admin@maxgym.id', 'admin123', storage);
+  const location = { destinations: [], assign(destination) { this.destinations.push(destination); } };
+
+  initAdminLogin({ document: {}, storage, app, location });
+
+  assert.deepEqual(location.destinations, ['dashboard.html']);
+});
+
+test('new admin-managed member records wait for approval and edits preserve status', () => {
+  const pending = buildMemberRecord({ id_user: 'USR-NEW' }, null);
+  const active = buildMemberRecord({ id_user: 'USR-OLD', nama_lengkap: 'Updated name' }, {
+    role: 'member',
+    status_akun: 'aktif',
+    password: 'secret',
+    created_at: '2026-01-01T00:00:00.000Z',
+  });
+
+  assert.equal(pending.role, 'member');
+  assert.equal(pending.status_akun, 'menunggu');
+  assert.equal(active.role, 'member');
+  assert.equal(active.status_akun, 'aktif');
+  assert.equal(active.password, 'secret');
+});
+
+test('switchAdminModule rejects unknown modules', () => {
+  assert.equal(isValidAdminModule('unknown'), false);
+});
+
+test('switchAdminModule accepts every declared admin module', () => {
+  const modules = [
+    'overview', 'employee-attendance', 'member-attendance', 'employees', 'members',
+    'products', 'cashier', 'transactions', 'expenses', 'payroll', 'qr',
+    'reports', 'staff', 'settings',
+  ];
+  modules.forEach((moduleId) => assert.equal(isValidAdminModule(moduleId), true));
+  assert.equal(switchAdminModule('unknown'), false);
+});
+
+test('full-width admin layout CSS includes no shell max-width', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /width:\s*100%/);
+  assert.doesNotMatch(css, /max-width:\s*(480|960)px/i);
+});
+
+test('collapsed admin sidebar is hidden and restored with the menu state', () => {
+  const attributes = new Map();
+  const listeners = new Map();
+  const classes = new Set();
+  const sidebar = {
+    classList: {
+      contains: (name) => classes.has(name),
+      toggle: (name, force) => {
+        if (force) classes.add(name);
+        else classes.delete(name);
+      },
+    },
+    setAttribute: (name, value) => attributes.set(name, value),
+    removeAttribute: (name) => attributes.delete(name),
+  };
+  const menuButton = {
+    addEventListener: (name, listener) => listeners.set(name, listener),
+    setAttribute: (name, value) => attributes.set(name, value),
+  };
+  const document = {
+    querySelector: (selector) => ({
+      '[data-admin-menu]': menuButton,
+      '[data-admin-sidebar]': sidebar,
+      '[data-admin-module-title]': null,
+      '[data-admin-name]': null,
+    })[selector] || null,
+    querySelectorAll: () => [],
+  };
+  let breakpointListener;
+  const mediaQuery = {
+    matches: true,
+    addEventListener: (_name, listener) => { breakpointListener = listener; },
+  };
+
+  const initialized = require('../assets/js/admin.js').initAdminShell({
+    document,
+    storage: {},
+    app: {
+      getSession: () => ({ role: 'admin' }),
+      guardAdminRoute: () => null,
+    },
+    matchMedia: () => mediaQuery,
+  });
+
+  assert.equal(initialized, true);
+  assert.equal(attributes.get('aria-hidden'), 'true');
+  assert.equal(sidebar.inert, true);
+  assert.equal(attributes.has('inert'), true);
+
+  listeners.get('click')();
+  assert.equal(classes.has('is-open'), true);
+  assert.equal(attributes.get('aria-hidden'), 'false');
+  assert.equal(sidebar.inert, false);
+  assert.equal(attributes.has('inert'), false);
+  assert.equal(attributes.get('aria-expanded'), 'true');
+
+  mediaQuery.matches = false;
+  breakpointListener();
+  assert.equal(classes.has('is-open'), false);
+  assert.equal(attributes.get('aria-hidden'), 'false');
+  assert.equal(sidebar.inert, false);
+  assert.equal(attributes.get('aria-expanded'), 'false');
+});
+
+test('admin sidebar CSS hides it while collapsed and shows it when open', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /@media \(max-width: 1023px\)[\s\S]*?\.admin-sidebar\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(css, /\.admin-sidebar\.is-open\s*\{[^}]*visibility:\s*visible/);
+});
+
+test('desktop auth shell has no rounded corners', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/style.css'), 'utf8');
+  assert.match(css, /@media \(min-width: 1024px\)[\s\S]*?\.app-shell--auth\s*\{[^}]*border-radius:\s*0/);
+});
+
+test('buildDummyAdminData seeds employee and member attendance tables', () => {
+  const storage = createStorage();
+  const data = buildDummyAdminData(storage);
+
+  assert.equal(data.employees.length >= 4, true);
+  assert.equal(data.memberAttendance.length >= 4, true);
+  for (const key of [
+    'admin_employees', 'admin_member_attendance', 'admin_products', 'admin_expenses',
+    'admin_payroll', 'admin_transactions', 'admin_settings',
+  ]) {
+    assert.notEqual(storage.getItem(key), null, `${key} should be seeded`);
+  }
+});
+
+test('employee QR payload refreshes while remaining parseable', () => {
+  const employee = { id: 'EMP-TEST', name: 'Demo Employee' };
+  const first = createEmployeeQrPayload(employee);
+  const second = createEmployeeQrPayload(employee);
+  const parts = second.split(':');
+
+  assert.match(first, /^MAXGYM:EMP:EMP-TEST:\d+$/);
+  assert.match(second, /^MAXGYM:EMP:EMP-TEST:\d+$/);
+  assert.notEqual(first, second);
+  assert.equal(parts[2], employee.id);
+  assert.equal(Number.isFinite(Number(parts[3])), true);
+});
+
+test('refreshEmployeeQr replaces the stored QR payload and invalidates the previous value', () => {
+  const storage = createStorage();
+  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-TEST', name: 'Demo Employee' }]));
+
+  const first = refreshEmployeeQr('EMP-TEST', storage);
+  const second = refreshEmployeeQr('EMP-TEST', storage);
+  const employee = JSON.parse(storage.getItem('admin_employees'))[0];
+
+  assert.match(second, /^MAXGYM:EMP:EMP-TEST:\d+$/);
+  assert.notEqual(first, second);
+  assert.equal(employee.qrPayload, second);
+  assert.equal(employee.qrRefreshedAt, Number(second.split(':')[3]));
+  assert.equal(refreshEmployeeQr('missing', storage), null);
+});
+
+test('receipt builder rejects unknown transactions', () => {
+  assert.equal(buildReceipt('missing'), null);
+});
+
+test('receipt builder includes total and payment method', () => {
+  const receipt = buildReceipt({
+    id: 'SALE-1',
+    code: 'SALE-20261206',
+    total: 200000,
+    method: 'Tunai',
+    items: [{ name: 'Paket latihan', quantity: 1, price: 200000 }],
+  });
+
+  assert.match(receipt, /Rp200\.000/);
+  assert.match(receipt, /Tunai|Transfer|Kartu/);
+  assert.match(receipt, /Paket latihan/);
+});
+
+test('printReceipt mounts the receipt before calling window.print', () => {
+  const storage = createStorage();
+  storage.setItem('admin_transactions', JSON.stringify([{
+    id: 'SALE-1',
+    total: 200000,
+    method: 'Transfer',
+    items: [{ name: 'Paket latihan', quantity: 1, price: 200000 }],
+  }]));
+  const children = [];
+  const receiptElement = {
+    className: 'admin-print-receipt',
+    remove() {
+      const index = children.indexOf(this);
+      if (index >= 0) children.splice(index, 1);
+    },
+  };
+  const document = {
+    body: { appendChild: (element) => children.push(element) },
+    querySelector: () => null,
+    createElement: () => ({
+      set innerHTML(markup) { this.markup = markup; },
+      get firstElementChild() {
+        receiptElement.innerHTML = this.markup;
+        return receiptElement;
+      },
+    }),
+  };
+  let printCalls = 0;
+
+  printReceipt('SALE-1', storage, {
+    document,
+    print() {
+      printCalls += 1;
+      assert.equal(children.includes(receiptElement), true);
+      assert.match(receiptElement.innerHTML, /Rp200\.000/);
+    },
+  });
+
+  assert.equal(printCalls, 1);
+  assert.deepEqual(children, []);
+});
+
+test('print CSS hides app chrome and exposes only the receipt', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /@media print[\s\S]*?body \* \{[^}]*visibility:\s*hidden/);
+  assert.match(css, /\.admin-print-receipt,\s*\.admin-print-receipt \* \{[^}]*visibility:\s*visible/);
+});
+
+test('member attendance view remains static and searchable only', () => {
+  const storage = createStorage();
+  const data = buildDummyAdminData(storage);
+  const snapshot = JSON.stringify(data.memberAttendance);
+  const html = renderAdminModule('member-attendance', { storage });
+
+  assert.match(html, /data-member-attendance-search/);
+  assert.doesNotMatch(html, /data-action="(?:edit|delete)-attendance"/);
+  assert.equal(storage.getItem('admin_member_attendance'), snapshot);
+});
+
+test('approved registration queue remains sourced from the existing users API', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  const member = app.registerUser({
+    nama_lengkap: 'Demo Queue Member',
+    tanggal_lahir: '2001-04-12',
+    no_telepon: '081200000099',
+    email: 'queue@maxgym.id',
+    password: 'queue123',
+  }, storage);
+
+  const html = renderAdminModule('members', { storage });
+
+  assert.match(html, new RegExp(member.id_user));
+  assert.match(html, /data-action="approve-registration"/);
+  assert.match(html, /data-action="reject-registration"/);
+});
+
+test('member CRUD does not expose status editing and preserves approval status on save', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  const users = JSON.parse(storage.getItem('users'));
+  const member = users.find((user) => user.role === 'member');
+  member.status_akun = 'menunggu';
+  storage.setItem('users', JSON.stringify(users));
+
+  const html = renderAdminModule('members', { storage });
+  assert.doesNotMatch(html, /name="status_akun"/);
+
+  const { listeners } = createAdminHarness(storage);
+  const form = {
+    dataset: { adminForm: 'members' },
+    elements: [
+      { name: 'id', value: member.id_user },
+      { name: 'nama_lengkap', value: member.nama_lengkap },
+      { name: 'email', value: member.email },
+      { name: 'no_telepon', value: member.no_telepon },
+      { name: 'alamat', value: member.alamat },
+      { name: 'status_akun', value: 'aktif' },
+    ],
+    closest: () => form,
+  };
+  listeners.get('submit')({ target: form, preventDefault() {} });
+
+  const savedMember = JSON.parse(storage.getItem('users')).find((user) => user.id_user === member.id_user);
+  assert.equal(savedMember.status_akun, 'menunggu');
+
+  form.elements[0].value = '';
+  form.elements[1].value = 'New CRUD Member';
+  form.elements[2].value = 'new-crud-member@maxgym.id';
+  listeners.get('submit')({ target: form, preventDefault() {} });
+  const createdMember = JSON.parse(storage.getItem('users'))
+    .find((user) => user.email === 'new-crud-member@maxgym.id');
+  assert.equal(Object.hasOwn(createdMember, 'status_akun'), false);
+});
+
+test('report CSV rows are separated by actual newline characters', async () => {
+  const storage = createStorage();
+  const { listeners } = createAdminHarness(storage);
+  const container = { querySelector: () => null };
+  const target = {
+    dataset: { action: 'export-report' },
+    closest: (selector) => selector === '[data-admin-content]' ? container : target,
+  };
+  let exportedBlob;
+  const originalCreateObjectURL = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    exportedBlob = blob;
+    return 'blob:report';
+  };
+
+  try {
+    listeners.get('click')({ target });
+    const csv = await exportedBlob.text();
+    assert.match(csv, /"Bagian","Nilai"\n/);
+    assert.doesNotMatch(csv, /\\n/);
+  } finally {
+    URL.createObjectURL = originalCreateObjectURL;
+  }
+});
