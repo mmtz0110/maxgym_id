@@ -21,6 +21,8 @@ const {
   getDashboardCounts,
   saveEmployeeAttendance,
   saveMemberAttendance,
+  decodeAttendancePayload,
+  recordScanAction,
 } = require('../assets/js/admin.js');
 
 function createStorage() {
@@ -141,6 +143,128 @@ test('manual member attendance captures immutable timestamp', () => {
   const html = renderAdminModule('member-attendance', { storage });
   assert.match(html, /Tambah Absen/);
   assert.match(html, /Cari member/i);
+});
+
+test('scanner rejects unknown QR payloads', () => {
+  assert.deepEqual(decodeAttendancePayload('MAXGYM:member:USR-M1'), {
+    category: 'member',
+    recordId: 'USR-M1',
+  });
+  for (const payload of [
+    '', 'MAXGYM:MEMBER:USR-M1', 'MAXGYM:employee:EMP-1',
+    'MAXGYM:member:', 'MAXGYM:member:USR-M1:extra', 'OTHER:member:USR-M1',
+  ]) {
+    assert.equal(decodeAttendancePayload(payload), null, payload);
+  }
+});
+
+test('scan records only after explicit action', () => {
+  const storage = createStorage();
+  storage.setItem('users', JSON.stringify([{ id_user: 'USR-M1', role: 'member', nama_lengkap: 'Budi' }]));
+  storage.setItem('admin_member_attendance', JSON.stringify([]));
+  const decoded = decodeAttendancePayload('MAXGYM:member:USR-M1');
+
+  assert.equal(storage.getItem('admin_member_attendance'), '[]');
+  const result = recordScanAction(decoded, 'check_in', storage, new Date(2026, 11, 6, 8, 27));
+
+  assert.equal(result.ok, true);
+  const rows = JSON.parse(storage.getItem('admin_member_attendance'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].memberId, 'USR-M1');
+  assert.equal(rows[0].date, '2026-12-06');
+  assert.equal(rows[0].time, '08:27');
+  assert.equal(rows[0].status, 'Hadir');
+});
+
+test('duplicate or out-of-order scans show an error without adding a row', () => {
+  const storage = createStorage();
+  storage.setItem('users', JSON.stringify([{ id_user: 'USR-M1', role: 'member', nama_lengkap: 'Budi' }]));
+  storage.setItem('admin_member_attendance', JSON.stringify([]));
+  const decoded = decodeAttendancePayload('MAXGYM:member:USR-M1');
+  const now = new Date(2026, 11, 6, 8, 27);
+
+  const outOfOrder = recordScanAction(decoded, 'check_out', storage, now);
+  assert.equal(outOfOrder.ok, false);
+  assert.match(outOfOrder.message, /masuk/i);
+  assert.deepEqual(JSON.parse(storage.getItem('admin_member_attendance')), []);
+
+  assert.equal(recordScanAction(decoded, 'check_in', storage, now).ok, true);
+  const afterCheckIn = storage.getItem('admin_member_attendance');
+  const duplicateCheckIn = recordScanAction(decoded, 'check_in', storage, now);
+  assert.equal(duplicateCheckIn.ok, false);
+  assert.match(duplicateCheckIn.message, /sudah/i);
+  assert.equal(storage.getItem('admin_member_attendance'), afterCheckIn);
+
+  assert.equal(recordScanAction(decoded, 'check_out', storage, new Date(2026, 11, 6, 12, 4)).ok, true);
+  const afterCheckOut = storage.getItem('admin_member_attendance');
+  const duplicateCheckOut = recordScanAction(decoded, 'check_out', storage, new Date(2026, 11, 6, 12, 5));
+  assert.equal(duplicateCheckOut.ok, false);
+  assert.match(duplicateCheckOut.message, /sudah/i);
+  assert.equal(storage.getItem('admin_member_attendance'), afterCheckOut);
+  assert.equal(JSON.parse(afterCheckOut)[0].status, 'Selesai');
+});
+
+test('penjaga scan attendance stays separate from employee and member records', () => {
+  const storage = createStorage();
+  storage.setItem('admin_settings', JSON.stringify({ staff: [{ id: 'STF-1', name: 'Sari' }] }));
+  storage.setItem('admin_employee_attendance', JSON.stringify([]));
+  storage.setItem('admin_member_attendance', JSON.stringify([]));
+
+  const result = recordScanAction(
+    decodeAttendancePayload('MAXGYM:penjaga:STF-1'),
+    'check_in',
+    storage,
+    new Date(2026, 11, 6, 7, 0),
+  );
+
+  assert.equal(result.ok, true);
+  const checkOut = recordScanAction(
+    decodeAttendancePayload('MAXGYM:penjaga:STF-1'),
+    'check_out',
+    storage,
+    new Date(2026, 11, 6, 18, 30),
+  );
+  assert.equal(checkOut.ok, true);
+  const [record] = JSON.parse(storage.getItem('admin_scanner_attendance'));
+  assert.equal(record.category, 'penjaga');
+  assert.equal(record.recordId, 'STF-1');
+  assert.equal(record.checkOutTime, '18:30');
+  assert.equal(JSON.parse(storage.getItem('admin_employee_attendance')).length, 0);
+  assert.equal(JSON.parse(storage.getItem('admin_member_attendance')).length, 0);
+});
+
+test('scanner module exposes USB, camera, image, and deliberate action controls', () => {
+  const storage = createStorage();
+  buildDummyAdminData(storage);
+  const attendanceBefore = storage.getItem('admin_member_attendance');
+  const html = renderAdminModule('scanner', { storage });
+
+  assert.equal(isValidAdminModule('scanner'), true);
+  assert.equal(canAccessAdminModule('kasir', 'scanner'), true);
+  assert.match(html, /admin-scanner-grid/);
+  assert.match(html, /data-scanner-payload-form/);
+  assert.match(html, /data-scanner-camera-select/);
+  assert.match(html, /data-scanner-image/);
+  assert.match(html, /data-action="scanner-check-in"/);
+  assert.match(html, /data-action="scanner-check-out"/);
+  assert.equal(storage.getItem('admin_member_attendance'), attendanceBefore);
+});
+
+test('pegawai scans write to employee attendance with a separate check-out time', () => {
+  const storage = createStorage();
+  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-1', name: 'Andi' }]));
+  storage.setItem('admin_employee_attendance', JSON.stringify([]));
+  const decoded = decodeAttendancePayload('MAXGYM:pegawai:EMP-1');
+
+  assert.equal(recordScanAction(decoded, 'check_in', storage, new Date(2026, 11, 6, 8, 0)).ok, true);
+  assert.equal(recordScanAction(decoded, 'check_out', storage, new Date(2026, 11, 6, 17, 15)).ok, true);
+  const [record] = JSON.parse(storage.getItem('admin_employee_attendance'));
+  assert.equal(record.employeeId, 'EMP-1');
+  assert.equal(record.category, 'pegawai');
+  assert.equal(record.recordId, 'EMP-1');
+  assert.equal(record.time, '08:00');
+  assert.equal(record.checkOutTime, '17:15');
+  assert.equal(storage.getItem('admin_scanner_attendance'), null);
 });
 
 test('admin login dispatch rejects member credentials', () => {

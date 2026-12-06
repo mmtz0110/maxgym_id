@@ -25,6 +25,7 @@
       <nav class="admin-nav" aria-label="Module admin">
         <button class="admin-nav-link is-active" type="button" data-admin-module="overview" data-module-label="Dashboard" aria-current="page"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="employee-attendance" data-module-label="Absensi Pegawai"><i class="bi bi-person-check"></i><span>Absensi Pegawai</span></button>
+        <button class="admin-nav-link" type="button" data-admin-module="scanner" data-module-label="Scanner Absensi"><i class="bi bi-qr-code-scan" aria-hidden="true"></i><span>Scanner Absensi</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="member-attendance" data-module-label="Absensi Member"><i class="bi bi-clipboard2-check"></i><span>Absensi Member</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="employees" data-module-label="Data Pegawai"><i class="bi bi-person-badge"></i><span>Data Pegawai</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="members" data-module-label="Data Member"><i class="bi bi-people"></i><span>Data Member</span></button>
@@ -59,6 +60,7 @@
         <section class="admin-module" data-admin-module-panel="dashboard"><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="overview" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="employee-attendance" hidden><div data-admin-content></div></section>
+        <section class="admin-module" data-admin-module-panel="scanner" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="member-attendance" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="employees" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="members" hidden><div data-admin-content></div></section>
@@ -120,6 +122,7 @@
     </div></div>
   </div>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" defer></script>
   <script src="../assets/js/tarif.js" defer></script>
   <script src="../assets/js/app.js" defer></script>

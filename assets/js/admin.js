@@ -77,6 +77,8 @@
     if (normalizedRole === 'super_admin') return true;
     return false;
   }
+  let activeAttendanceScan = null;
+  let activeHtml5QrCode = null;
 
   function isValidAdminModule(moduleId) {
     return typeof moduleId === 'string' && ADMIN_MODULES.includes(moduleId);
@@ -171,6 +173,11 @@
     doc.querySelectorAll('[data-admin-module]').forEach((button) => {
       button.addEventListener('click', () => {
         switchAdminModule(button.dataset.adminModule, { role, document: doc, location: null });
+        if (button.dataset.adminModule !== 'scanner') {
+          const scannerContent = doc.querySelector('[data-admin-module-panel="scanner"] [data-admin-content]');
+          resetAttendanceScan(scannerContent);
+          void stopActiveAttendanceCamera(scannerContent);
+        }
         setSidebarOpen(false);
         menuButton?.focus?.();
       });
@@ -295,13 +302,16 @@
     const record = existing ? {
       ...existing,
       employeeId: data.employeeId,
+      ...(data.category && data.recordId ? { category: data.category, recordId: data.recordId } : {}),
       status: data.status || existing.status,
       date: existing.date,
       time: existing.time,
-      checkOutTime: existing.checkOutTime ?? null,
+      checkOutTime: Object.prototype.hasOwnProperty.call(data, 'checkOutTime')
+        ? data.checkOutTime : existing.checkOutTime ?? null,
     } : {
       id: data.id || `EAT-${Date.now()}`,
       employeeId: data.employeeId,
+      ...(data.category && data.recordId ? { category: data.category, recordId: data.recordId } : {}),
       date: stamp.date,
       time: stamp.time,
       checkOutTime: null,
@@ -323,14 +333,17 @@
     const record = existing ? {
       ...existing,
       memberId: data.memberId,
+      ...(data.category && data.recordId ? { category: data.category, recordId: data.recordId } : {}),
       name: data.name || existing.name,
       status: data.status || existing.status,
       date: existing.date,
       time: existing.time,
-      checkOutTime: existing.checkOutTime ?? null,
+      checkOutTime: Object.prototype.hasOwnProperty.call(data, 'checkOutTime')
+        ? data.checkOutTime : existing.checkOutTime ?? null,
     } : {
       id: data.id || `MAT-${Date.now()}`,
       memberId: data.memberId,
+      ...(data.category && data.recordId ? { category: data.category, recordId: data.recordId } : {}),
       name: data.name || 'Member',
       date: stamp.date,
       time: stamp.time,
@@ -342,6 +355,122 @@
     else attendance.unshift(record);
     writeAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, attendance);
     return record;
+  }
+
+  function decodeAttendancePayload(payload) {
+    if (typeof payload !== 'string') return null;
+    const parts = payload.trim().split(':');
+    if (parts.length !== 3 || parts[0] !== 'MAXGYM') return null;
+    if (!['penjaga', 'pegawai', 'member'].includes(parts[1]) || !parts[2].trim()) return null;
+    return { category: parts[1], recordId: parts[2].trim() };
+  }
+
+  function findAttendanceIdentity(decoded, storage) {
+    if (!decoded || !storage) return null;
+    const recordId = String(decoded.recordId);
+    if (decoded.category === 'penjaga') {
+      const staff = readAdminValue(storage, ADMIN_STORAGE_KEYS.settings, {}).staff || [];
+      const record = staff.find((item) => String(item.id || item.id_user) === recordId);
+      return record ? { category: 'penjaga', recordId, name: record.name || record.nama_lengkap || 'Petugas' } : null;
+    }
+    if (decoded.category === 'pegawai') {
+      const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
+      const record = employees.find((item) => String(item.id || item.id_user) === recordId);
+      return record ? { category: 'pegawai', recordId, name: record.name || record.nama_lengkap || 'Pegawai' } : null;
+    }
+    if (decoded.category === 'member') {
+      const members = readAdminValue(storage, 'users', []).filter((item) => item.role === 'member');
+      const record = members.find((item) => String(item.id_user) === recordId);
+      return record ? { category: 'member', recordId, name: record.nama_lengkap || 'Member' } : null;
+    }
+    return null;
+  }
+
+  function attendanceCollection(category, storage) {
+    if (category === 'pegawai') return readAdminValue(storage, ADMIN_STORAGE_KEYS.employeeAttendance, []);
+    if (category === 'member') return readAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, []);
+    if (category === 'penjaga') return readAdminValue(storage, 'admin_scanner_attendance', []);
+    return [];
+  }
+
+  function getTodayScanRecord(identity, storage, now = new Date()) {
+    if (!identity) return null;
+    const date = localTimestamp(now).date;
+    const idField = identity.category === 'pegawai' ? 'employeeId'
+      : identity.category === 'member' ? 'memberId' : 'recordId';
+    return attendanceCollection(identity.category, storage).find((row) =>
+      row.date === date && String(row[idField]) === identity.recordId) || null;
+  }
+
+  function recordScanAction(decoded, action, storage, now = new Date()) {
+    if (!['check_in', 'check_out'].includes(action)) {
+      return { ok: false, message: 'Pilih tindakan Absen Masuk atau Absen Pulang.' };
+    }
+    if (!decoded || !['penjaga', 'pegawai', 'member'].includes(decoded.category) || !String(decoded.recordId || '').trim()) {
+      return { ok: false, message: 'QR tidak dikenali. Gunakan payload MAXGYM yang valid.' };
+    }
+    if (!storage) return { ok: false, message: 'Penyimpanan browser tidak tersedia.' };
+    const identity = findAttendanceIdentity(decoded, storage);
+    if (!identity) return { ok: false, message: 'Identitas pada QR tidak ditemukan atau sudah tidak aktif.' };
+
+    const timestamp = localTimestamp(now);
+    const previous = getTodayScanRecord(identity, storage, now);
+    if (action === 'check_in' && previous) {
+      return { ok: false, message: `${identity.name} sudah Absen Masuk hari ini.` };
+    }
+    if (action === 'check_out' && !previous) {
+      return { ok: false, message: 'Absen Masuk belum tercatat. Absen Pulang tidak dapat diproses.' };
+    }
+    if (action === 'check_out' && previous.checkOutTime) {
+      return { ok: false, message: `${identity.name} sudah Absen Pulang hari ini.` };
+    }
+
+    if (identity.category === 'penjaga') {
+      const rows = attendanceCollection('penjaga', storage);
+      if (action === 'check_in') {
+        rows.unshift({
+          id: `SAT-${Date.now()}`,
+          category: identity.category,
+          recordId: identity.recordId,
+          name: identity.name,
+          date: timestamp.date,
+          time: timestamp.time,
+          checkOutTime: null,
+          status: 'Hadir',
+        });
+      } else {
+        const row = rows.find((item) => item.id === previous.id
+          && item.date === timestamp.date && String(item.recordId) === identity.recordId);
+        if (!row) return { ok: false, message: 'Catatan Absen Masuk tidak ditemukan untuk hari ini.' };
+        row.checkOutTime = timestamp.time;
+      }
+      writeAdminValue(storage, 'admin_scanner_attendance', rows);
+    } else if (identity.category === 'pegawai') {
+      saveEmployeeAttendance({
+        id: previous?.id,
+        employeeId: identity.recordId,
+        category: identity.category,
+        recordId: identity.recordId,
+        status: previous?.status || 'Hadir',
+        checkOutTime: action === 'check_out' ? timestamp.time : null,
+      }, storage, now);
+    } else {
+      saveMemberAttendance({
+        id: previous?.id,
+        memberId: identity.recordId,
+        category: identity.category,
+        recordId: identity.recordId,
+        name: identity.name,
+        status: action === 'check_out' ? 'Selesai' : 'Hadir',
+        checkOutTime: action === 'check_out' ? timestamp.time : null,
+      }, storage, now);
+    }
+    return {
+      ok: true,
+      message: action === 'check_in'
+        ? `Absen Masuk ${identity.name} dicatat pukul ${timestamp.time}.`
+        : `Absen Pulang ${identity.name} dicatat pukul ${timestamp.time}.`,
+    };
   }
 
   function localDate(offset = 0) {
@@ -748,6 +877,153 @@
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Pengaturan</h2><p>Perubahan hanya disimpan pada penyimpanan lokal browser ini.</p></div></div><form class="admin-record-form" data-admin-form="settings"><div class="admin-form-grid">${fields.map((field) => fieldMarkup(field, settings[field[0]])).join('')}</div><div class="admin-form-actions"><button class="admin-button" type="submit">Simpan pengaturan</button><button class="admin-button admin-button--quiet" type="reset">Pulihkan nilai tersimpan</button></div></form><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
+  function attendanceScannerMarkup() {
+    return `<div class="admin-scanner-grid">
+      <section class="admin-surface"><h2>Petunjuk pemindaian</h2><p>Pindai kode QR untuk memastikan identitas. Pilih tindakan absensi hanya setelah nama dan kategori cocok.</p><ol class="admin-scanner-tips"><li>Hubungkan scanner USB, lalu pindai ke kolom input.</li><li>Untuk kamera, muat daftar kamera, pilih perangkat, lalu mulai pemindaian.</li><li>Untuk gambar QR, pilih berkas gambar yang jelas.</li><li>Periksa identitas sebelum menekan Absen Masuk atau Absen Pulang.</li></ol></section>
+      <section class="admin-surface"><h2>Orang terdeteksi</h2><p>Identitas yang cocok akan tampil di sini. Memindai tidak mengubah data absensi.</p><p data-scanner-empty>Belum ada hasil pemindaian.</p>
+        <div class="admin-scanner-identity" data-scanner-identity hidden><dl><dt>Nama</dt><dd data-scanner-name></dd><dt>Kategori</dt><dd data-scanner-category></dd><dt>ID</dt><dd data-scanner-record-id></dd><dt>Status hari ini</dt><dd data-scanner-status></dd></dl><div class="admin-scanner-actions"><button class="admin-button" type="button" data-action="scanner-check-in" disabled>Absen Masuk</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-check-out" disabled>Absen Pulang</button></div></div>
+        <p class="admin-scanner-feedback" data-scanner-feedback role="status" aria-live="polite">Belum ada QR yang dipindai.</p></section>
+      <section class="admin-surface"><h2>Kamera dan input QR</h2><div class="admin-scanner-controls">
+        <form class="admin-scanner-control" data-scanner-payload-form><label class="admin-field"><span>Input scanner USB</span><input class="form-control" name="payload" type="text" autocomplete="off" spellcheck="false" placeholder="MAXGYM:member:ID" required></label><button class="admin-button" type="submit">Cocokkan identitas</button></form>
+        <div class="admin-scanner-control"><label class="admin-field"><span>Pilih kamera</span><select class="form-select" data-scanner-camera-select disabled><option value="">Muat daftar kamera dahulu</option></select></label><div class="admin-scanner-actions"><button class="admin-button admin-button--quiet" type="button" data-action="scanner-enumerate">Muat kamera</button><button class="admin-button" type="button" data-action="scanner-start" disabled>Mulai kamera</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-stop" disabled>Hentikan kamera</button></div><div class="admin-scanner-camera" id="admin-scanner-camera" aria-label="Pratinjau pemindaian kamera">Pratinjau kamera belum dimulai.</div></div>
+        <label class="admin-field"><span>Unggah gambar QR</span><input class="form-control" type="file" accept="image/*" data-scanner-image></label><p class="admin-scanner-note">Kamera dan gambar memakai html5-qrcode dari CDN. Scanner USB tetap dapat dipakai bila pustaka tidak tersedia.</p>
+      </div></section>
+    </div>`;
+  }
+
+  function setScannerFeedback(container, message, isError = false) {
+    const feedback = container?.querySelector?.('[data-scanner-feedback]');
+    if (!feedback) return;
+    feedback.textContent = message;
+    feedback.classList.toggle('is-error', isError);
+  }
+
+  function resetAttendanceScan(container) {
+    activeAttendanceScan = null;
+    const identityPanel = container?.querySelector?.('[data-scanner-identity]');
+    const emptyState = container?.querySelector?.('[data-scanner-empty]');
+    if (identityPanel) identityPanel.hidden = true;
+    if (emptyState) { emptyState.hidden = false; emptyState.textContent = 'Belum ada hasil pemindaian.'; }
+    container?.querySelectorAll?.('[data-action="scanner-check-in"], [data-action="scanner-check-out"]').forEach((button) => { button.disabled = true; });
+    setScannerFeedback(container, 'Belum ada QR yang dipindai.');
+  }
+
+  function displayAttendanceScan(container, payload, storage) {
+    const decoded = decodeAttendancePayload(payload);
+    const identityPanel = container?.querySelector?.('[data-scanner-identity]');
+    const emptyState = container?.querySelector?.('[data-scanner-empty]');
+    const clearIdentity = (message) => {
+      activeAttendanceScan = null;
+      if (identityPanel) identityPanel.hidden = true;
+      if (emptyState) { emptyState.hidden = false; emptyState.textContent = message; }
+      container?.querySelectorAll?.('[data-action="scanner-check-in"], [data-action="scanner-check-out"]').forEach((button) => { button.disabled = true; });
+      setScannerFeedback(container, message, true);
+    };
+    if (!decoded) { clearIdentity('QR tidak valid. Format harus MAXGYM:<kategori>:<id> dengan kategori lowercase yang didukung.'); return null; }
+    const identity = findAttendanceIdentity(decoded, storage);
+    if (!identity) { clearIdentity('Format QR dikenali, tetapi identitas dengan kategori dan ID tersebut tidak ditemukan.'); return null; }
+    activeAttendanceScan = decoded;
+    identityPanel.hidden = false;
+    emptyState.hidden = true;
+    container.querySelector('[data-scanner-name]').textContent = identity.name;
+    container.querySelector('[data-scanner-category]').textContent = identity.category;
+    container.querySelector('[data-scanner-record-id]').textContent = identity.recordId;
+    const record = getTodayScanRecord(identity, storage);
+    container.querySelector('[data-scanner-status]').textContent = !record ? 'Belum Absen Masuk'
+      : record.checkOutTime ? `Masuk ${record.time}, pulang ${record.checkOutTime}` : `Masuk ${record.time}, belum Absen Pulang`;
+    container.querySelector('[data-action="scanner-check-in"]').disabled = Boolean(record);
+    container.querySelector('[data-action="scanner-check-out"]').disabled = !record || Boolean(record.checkOutTime);
+    const feedback = !record
+      ? 'Identitas cocok. Absen Pulang belum tersedia; catat Absen Masuk terlebih dahulu.'
+      : record.checkOutTime
+        ? 'Absensi hari ini sudah lengkap. Pemindaian ulang tidak mengubah catatan.'
+        : 'Absen Masuk hari ini sudah tercatat. Pemindaian ulang tidak membuat catatan duplikat; Absen Pulang tersedia.';
+    setScannerFeedback(container, feedback);
+    return identity;
+  }
+
+  function html5QrCodeError() {
+    return 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk memakai kamera atau unggah gambar QR.';
+  }
+
+  function cameraPermissionError(error) {
+    const description = `${error?.name || ''} ${error?.message || ''}`;
+    return /NotAllowedError|PermissionDeniedError|permission denied|not allowed/i.test(description)
+      ? 'Izin kamera ditolak. Izinkan akses kamera di pengaturan browser, lalu coba lagi.'
+      : 'Kamera tidak dapat dibuka. Pastikan kamera tersedia dan izinnya diaktifkan.';
+  }
+
+  async function stopActiveAttendanceCamera(container) {
+    const scanner = activeHtml5QrCode;
+    activeHtml5QrCode = null;
+    if (scanner) {
+      try { await scanner.stop(); } catch { /* The camera may not have started. */ }
+      try { await scanner.clear(); } catch { /* The preview may already be cleared. */ }
+    }
+    const select = container?.querySelector?.('[data-scanner-camera-select]');
+    const start = container?.querySelector?.('[data-action="scanner-start"]');
+    const stop = container?.querySelector?.('[data-action="scanner-stop"]');
+    if (start) start.disabled = !select?.value;
+    if (stop) stop.disabled = true;
+  }
+
+  async function enumerateAttendanceCameras(container) {
+    if (typeof root.Html5Qrcode !== 'function' || typeof root.Html5Qrcode.getCameras !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    setScannerFeedback(container, 'Memuat daftar kamera...');
+    try {
+      const cameras = await root.Html5Qrcode.getCameras();
+      const select = container.querySelector('[data-scanner-camera-select]');
+      select.replaceChildren();
+      const ownerDocument = container.ownerDocument || root.document;
+      cameras.forEach((camera, index) => {
+        const option = ownerDocument.createElement('option');
+        option.value = camera.id;
+        option.textContent = camera.label || `Kamera ${index + 1}`;
+        select.appendChild(option);
+      });
+      select.disabled = cameras.length === 0;
+      container.querySelector('[data-action="scanner-start"]').disabled = cameras.length === 0;
+      setScannerFeedback(container, cameras.length ? 'Daftar kamera siap. Pilih kamera lalu mulai pemindaian.' : 'Tidak ada kamera yang tersedia pada perangkat ini.', !cameras.length);
+    } catch (error) { setScannerFeedback(container, cameraPermissionError(error), true); }
+  }
+
+  async function startAttendanceCamera(container, storage) {
+    displayAttendanceScan(container, '', storage);
+    if (typeof root.Html5Qrcode !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    const cameraId = container.querySelector('[data-scanner-camera-select]')?.value;
+    if (!cameraId) { setScannerFeedback(container, 'Muat daftar kamera dan pilih perangkat terlebih dahulu.', true); return; }
+    await stopActiveAttendanceCamera();
+    setScannerFeedback(container, 'Mengaktifkan kamera...');
+    try {
+      const scanner = new root.Html5Qrcode('admin-scanner-camera');
+      activeHtml5QrCode = scanner;
+      await scanner.start(cameraId, { fps: 10, qrbox: { width: 220, height: 180 } }, (text) => displayAttendanceScan(container, text, storage), () => {});
+      container.querySelector('[data-action="scanner-start"]').disabled = true;
+      container.querySelector('[data-action="scanner-stop"]').disabled = false;
+      setScannerFeedback(container, 'Kamera aktif. Hasil pindai hanya menampilkan identitas.');
+    } catch (error) {
+      await stopActiveAttendanceCamera();
+      setScannerFeedback(container, cameraPermissionError(error), true);
+    }
+  }
+
+  async function decodeAttendanceImage(file, container, storage) {
+    if (!file) return;
+    displayAttendanceScan(container, '', storage);
+    if (typeof root.Html5Qrcode !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    await stopActiveAttendanceCamera();
+    setScannerFeedback(container, 'Membaca gambar QR...');
+    let scanner;
+    try {
+      scanner = new root.Html5Qrcode('admin-scanner-camera');
+      displayAttendanceScan(container, await scanner.scanFile(file, true), storage);
+    } catch {
+      displayAttendanceScan(container, '', storage);
+      setScannerFeedback(container, 'Gambar tidak dapat dibaca sebagai QR. Pilih gambar QR yang jelas lalu coba lagi.', true);
+    }
+    finally { try { await scanner?.clear?.(); } catch { /* Image scanning already releases its preview. */ } }
+  }
+
   function renderAdminModule(moduleId, options = {}) {
     if (!isValidAdminModule(moduleId)) return '';
     const storage = options.storage || root.localStorage;
@@ -759,6 +1035,7 @@
       employees: data.employees,
       attendance: data.employeeAttendance,
     });
+    else if (moduleId === 'scanner') html = attendanceScannerMarkup();
     else if (moduleId === 'member-attendance') html = memberAttendanceMarkup(storage, data.memberAttendance);
     else if (RECORD_MODULES[moduleId]) html = recordModuleMarkup(moduleId, storage);
     else if (moduleId === 'cashier') html = cashierMarkup(storage, data);
@@ -884,12 +1161,29 @@
       const container = event.target.closest?.('[data-admin-content]');
       if (container && (event.target.matches?.('[data-table-search], [data-member-attendance-search]'))) applyTableFilters(container);
     });
-    main.addEventListener('change', (event) => {
+    main.addEventListener('change', async (event) => {
       const container = event.target.closest?.('[data-admin-content]');
       if (!container) return;
+      if (event.target.matches?.('[data-scanner-image]')) {
+        if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'scanner')) return;
+        await decodeAttendanceImage(event.target.files?.[0], container, storage);
+        event.target.value = '';
+        return;
+      }
       if (event.target.matches?.('[data-attendance-date], [data-attendance-status]')) applyTableFilters(container);
     });
     main.addEventListener('submit', (event) => {
+      const scannerForm = event.target.closest?.('[data-scanner-payload-form]');
+      if (scannerForm?.matches?.('[data-scanner-payload-form]')) {
+        event.preventDefault();
+        if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'scanner')) return;
+        const container = scannerForm.closest('[data-admin-content]');
+        const input = scannerForm.elements.namedItem('payload');
+        displayAttendanceScan(container, input.value, storage);
+        input.value = '';
+        input.focus();
+        return;
+      }
       const form = event.target.closest?.('[data-admin-form]');
       if (!form) return;
       event.preventDefault();
@@ -945,7 +1239,24 @@
       }
       const action = target.dataset.action;
       const id = target.dataset.id;
-      if (action === 'edit-record' || action === 'delete-record') {
+      if (moduleId !== 'scanner') void stopActiveAttendanceCamera();
+      if (action === 'scanner-enumerate') {
+        void enumerateAttendanceCameras(currentContainer);
+      } else if (action === 'scanner-start') {
+        void startAttendanceCamera(currentContainer, storage);
+      } else if (action === 'scanner-stop') {
+        void stopActiveAttendanceCamera().then(() => {
+          currentContainer.querySelector('[data-action="scanner-stop"]').disabled = true;
+          currentContainer.querySelector('[data-action="scanner-start"]').disabled = !currentContainer.querySelector('[data-scanner-camera-select]').value;
+          setScannerFeedback(currentContainer, 'Kamera dihentikan. Identitas terakhir tetap ditampilkan.');
+        });
+      } else if (action === 'scanner-check-in' || action === 'scanner-check-out') {
+        const decoded = activeAttendanceScan;
+        const attendanceAction = action === 'scanner-check-in' ? 'check_in' : 'check_out';
+        const result = recordScanAction(decoded, attendanceAction, storage);
+        if (result.ok && decoded) displayAttendanceScan(currentContainer, `MAXGYM:${decoded.category}:${decoded.recordId}`, storage);
+        setScannerFeedback(currentContainer, result.message, !result.ok);
+      } else if (action === 'edit-record' || action === 'delete-record') {
         const config = RECORD_MODULES[target.dataset.module];
         if (!config) return;
         const records = getRecords(storage, config);
@@ -1177,6 +1488,8 @@
     getDashboardCounts,
     saveEmployeeAttendance,
     saveMemberAttendance,
+    decodeAttendancePayload,
+    recordScanAction,
   };
   root.MaxGymAdmin = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
