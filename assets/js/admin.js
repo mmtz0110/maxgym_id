@@ -580,7 +580,7 @@
     const pendingQueue = moduleId === 'members' ? `<section class="admin-surface admin-queue"><div class="admin-section-heading"><div><h2>Antrean pendaftaran</h2><p>Persetujuan tetap memperbarui antrean akun yang digunakan aplikasi.</p></div><strong>${pending.length} menunggu</strong></div>
       ${pending.length ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Nama</th><th>Email</th><th>Telepon</th><th>Aksi</th></tr></thead><tbody>${pending.map((user) => `<tr><td data-label="Nama">${escapeHTML(user.nama_lengkap)}</td><td data-label="Email">${escapeHTML(user.email)}</td><td data-label="Telepon">${escapeHTML(user.no_telepon)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button" type="button" data-action="approve-registration" data-id="${escapeHTML(user.id_user)}">Setujui</button><button class="admin-button admin-button--danger" type="button" data-action="reject-registration" data-id="${escapeHTML(user.id_user)}">Tolak</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="admin-empty">Tidak ada pendaftaran yang menunggu validasi.</p>'}
       </section>` : '';
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><span class="admin-count">${records.length} data</span></div>
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><div class="admin-section-actions"><span class="admin-count">${records.length} data</span>${moduleId === 'members' ? '<button class="admin-button" type="button" data-action="open-create-member" data-bs-toggle="modal" data-bs-target="#create-member-modal">Daftarkan Member</button>' : ''}</div></div>
       <form class="admin-record-form" data-admin-form="${moduleId}"><input type="hidden" name="id"><div class="admin-form-grid">${config.fields.map((field) => fieldMarkup(field)).join('')}</div><div class="admin-form-actions"><button class="admin-button" type="submit" data-save-label>Simpan data</button><button class="admin-button admin-button--quiet" type="reset">Kosongkan</button></div></form>
       <label class="admin-search"><span>Cari data</span><input class="form-control" type="search" data-table-search placeholder="Cari nama, kategori, atau status"></label>
       <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + 1}">Belum ada data. Tambahkan melalui formulir di atas.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>${pendingQueue}`;
@@ -721,6 +721,26 @@
   function bindAdminContent(options, app, session, storage, main) {
     if (!main?.addEventListener || main.dataset.adminBound === 'true') return;
     main.dataset.adminBound = 'true';
+    const createMemberForm = (options.document || root.document).querySelector('#create-member-form');
+    if (createMemberForm && createMemberForm.dataset.adminCreateBound !== 'true') {
+      createMemberForm.dataset.adminCreateBound = 'true';
+      createMemberForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'members')) return;
+        const formData = new FormData(createMemberForm);
+        const data = Object.fromEntries(formData.entries());
+        const message = (options.document || root.document).querySelector('#create-member-message');
+        try {
+          (app?.createMemberByCashier ? app : root.MaxGymApp)?.createMemberByCashier?.(data, session, storage);
+          createMemberForm.reset();
+          if (message) { message.className = 'form-message alert alert-success'; message.textContent = 'Member berhasil didaftarkan dan sudah dapat login.'; }
+          renderActive('members');
+          (options.document || root.document).querySelector('#create-member-modal [data-bs-dismiss="modal"]')?.click();
+        } catch (error) {
+          if (message) { message.className = 'form-message alert alert-danger'; message.textContent = error.message; }
+        }
+      });
+    }
     const renderActive = (moduleId) => renderAdminModule(moduleId, { storage, document: options.document || root.document });
 
     main.addEventListener('input', (event) => {
@@ -754,6 +774,21 @@
         else rows.unshift(record);
         persistAdminAttendance(storage, rows);
         renderActive(moduleId);
+        return;
+      }
+      if (moduleId === 'members' && !values.id) {
+        try {
+          (app?.createMemberByCashier ? app : root.MaxGymApp)?.createMemberByCashier?.({
+            nama_lengkap: values.nama_lengkap,
+            email: values.email,
+            no_telepon: values.no_telepon,
+            alamat: values.alamat,
+            password: 'member123',
+          }, session, storage);
+          renderActive(moduleId);
+        } catch (error) {
+          setNotice(form.closest('[data-admin-content]'), error.message);
+        }
         return;
       }
       const config = RECORD_MODULES[moduleId];

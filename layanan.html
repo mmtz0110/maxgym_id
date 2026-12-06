@@ -41,7 +41,7 @@
         <div class="surface-card surface-card--pad">
           <div class="d-flex align-items-center justify-content-between gap-3 mb-3">
             <div><span class="eyebrow">GYM REGULER</span><h2 class="section-title mt-1" id="gym-mode-title">Pendaftaran baru</h2></div>
-            <span class="status-tag status-tag--active"><i class="bi bi-check-circle" aria-hidden="true"></i>Rp200.000 / bulan</span>
+            <span class="status-tag status-tag--active"><i class="bi bi-check-circle" aria-hidden="true"></i><span id="gym-rate-label">Rp0 / bulan</span></span>
           </div>
           <div class="duration-control">
             <button type="button" class="step-button" data-step-target="gym-months" data-step="-1" aria-label="Kurangi durasi satu bulan">−</button>
@@ -56,11 +56,11 @@
         <section class="section-block" aria-labelledby="gym-cost-title">
           <div class="price-breakdown">
             <h2 class="breakdown-title" id="gym-cost-title">Rincian biaya</h2>
-            <div class="breakdown-row"><span id="gym-base-label">Tarif keanggotaan</span><strong id="gym-base-cost">Rp200.000</strong></div>
-            <div class="breakdown-row" id="gym-admin-row"><span>Biaya admin pendaftaran</span><strong id="gym-admin-cost">Rp50.000</strong></div>
+            <div class="breakdown-row"><span id="gym-base-label">Tarif keanggotaan</span><strong id="gym-base-cost">Rp0</strong></div>
+            <div class="breakdown-row" id="gym-admin-row"><span>Biaya admin pendaftaran</span><strong id="gym-admin-cost">Rp0</strong></div>
             <div class="breakdown-row" id="gym-extend-row" hidden><span>Biaya registrasi extend</span><strong id="gym-extend-cost">Rp0</strong></div>
             <div class="breakdown-row" id="gym-rereg-row" hidden><span>Daftar ulang, termasuk bulan pertama</span><strong id="gym-rereg-cost">Rp0</strong></div>
-            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="gym-total-cost">Rp250.000</strong></div>
+            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="gym-total-cost">Rp0</strong></div>
             <p class="breakdown-note" id="gym-cost-note">Biaya admin gratis untuk pendaftaran 3 bulan.</p>
           </div>
         </section>
@@ -78,15 +78,15 @@
           <div class="plan-list" role="radiogroup" aria-label="Paket Personal Trainer">
             <label class="plan-option">
               <input type="radio" name="jenis_paket_pt" value="bulanan" checked>
-              <span><strong>PT bulanan</strong><small>Rp800.000 per bulan. Durasi bebas, tanpa bonus gym.</small></span>
+              <span><strong>PT bulanan</strong><small><span id="pt-monthly-copy">Rp0 per bulan.</span> Durasi bebas, tanpa bonus gym.</small></span>
             </label>
             <label class="plan-option">
               <input type="radio" name="jenis_paket_pt" value="paket_3">
-              <span><strong>Paket PT 3 bulan</strong><small>Rp2.400.000. Termasuk bonus 1 bulan keanggotaan gym setelah disetujui admin.</small></span>
+              <span><strong>Paket PT 3 bulan</strong><small><span id="pt-3-copy">Rp0.</span> Termasuk bonus 1 bulan keanggotaan gym setelah disetujui admin.</small></span>
             </label>
             <label class="plan-option">
               <input type="radio" name="jenis_paket_pt" value="paket_4">
-              <span><strong>Paket PT 4 bulan</strong><small>Rp3.000.000 setelah diskon Rp200.000. Termasuk bonus 1 bulan gym setelah disetujui admin.</small></span>
+              <span><strong>Paket PT 4 bulan</strong><small><span id="pt-4-copy">Rp0.</span> Termasuk bonus 1 bulan gym setelah disetujui admin.</small></span>
             </label>
           </div>
           <div class="surface-card surface-card--pad mt-3" id="pt-month-control">
@@ -101,10 +101,10 @@
           </div>
           <div class="price-breakdown mt-3">
             <h2 class="breakdown-title">Rincian biaya PT</h2>
-            <div class="breakdown-row"><span>Tarif layanan</span><strong id="pt-base-cost">Rp800.000</strong></div>
+            <div class="breakdown-row"><span>Tarif layanan</span><strong id="pt-base-cost">Rp0</strong></div>
             <div class="breakdown-row" id="pt-discount-row" hidden><span>Potongan diskon</span><strong id="pt-discount-cost">Rp0</strong></div>
             <div class="breakdown-row"><span>Bonus gym setelah validasi</span><strong id="pt-bonus">0 bulan</strong></div>
-            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="pt-total-cost">Rp800.000</strong></div>
+            <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong id="pt-total-cost">Rp0</strong></div>
           </div>
           <button class="btn btn-primary btn-block mt-3" type="button" data-checkout="pt">Lanjut ke pembayaran PT</button>
         </div>
@@ -146,4 +146,4 @@
   <script src="assets/js/tarif.js" defer></script>
   <script src="assets/js/app.js" defer></script>
 </body>
-</html>
+</html>baca file perancangan ini untuk dasar layout baru menu admin dan pisahkan menu admin ini buat login baru khusus admin dengan routing /admin contohhnya kayak maxgym.id/admin tanpa button di halaman login utama agar lebih private dan baca lagi file orchestrator.md dan instruction.md terus aku ingin semua resolusi untuk hp, tablet, ataupun desktop itu width nya 100% bagian atas bawah halamannya juga mentok hingga ujung layar dan tidak ada gap antar halaman dan ujung layar. untuk tampilan login biarkan saja tapi mungkin pisahkan aja untuk login user dan adminbaca file perancangan ini untuk dasar layout baru menu admin dan pisahkan menu admin ini buat login baru khusus admin dengan routing /admin contohhnya kayak maxgym.id/admin tanpa button di halaman login utama agar lebih private dan baca lagi file orchestrator.md dan instruction.md terus aku ingin semua resolusi untuk hp, tablet, ataupun desktop itu width nya 100% bagian atas bawah halamannya juga mentok hingga ujung layar dan tidak ada gap antar halaman dan ujung layar. untuk tampilan login biarkan saja tapi mungkin pisahkan aja untuk login user dan admin

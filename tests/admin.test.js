@@ -428,7 +428,7 @@ test('member CRUD does not expose status editing and preserves approval status o
   listeners.get('submit')({ target: form, preventDefault() {} });
   const createdMember = JSON.parse(storage.getItem('users'))
     .find((user) => user.email === 'new-crud-member@maxgym.id');
-  assert.equal(createdMember.status_akun, 'menunggu');
+  assert.equal(createdMember.status_akun, 'aktif');
 });
 
 test('report CSV rows are separated by actual newline characters', async () => {
@@ -454,4 +454,34 @@ test('report CSV rows are separated by actual newline characters', async () => {
   } finally {
     URL.createObjectURL = originalCreateObjectURL;
   }
+});
+
+test('member module exposes cashier account creation modal and preserves pending queue', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  app.registerUser({
+    nama_lengkap: 'Pending Tetap', tanggal_lahir: '2000-01-01', email: 'pending-tetap@maxgym.id', no_telepon: '0812', password: 'pending123',
+  }, storage);
+
+  const html = renderAdminModule('members', { storage });
+  assert.match(html, /Daftarkan Member/);
+  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  assert.match(dashboardHtml, /create-member-form/);
+  assert.match(html, /data-action="approve-registration"/);
+  assert.equal(JSON.parse(storage.getItem('users')).filter((user) => user.status_akun === 'menunggu').length, 1);
+});
+
+test('cashier creation handler creates active member and does not alter member_gym', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  const memberGym = storage.getItem('member_gym');
+  const member = app.createMemberByCashier({
+    nama_lengkap: 'Member Kasir', email: 'member-kasir@maxgym.id', no_telepon: '08127770000', password: 'kasir123',
+  }, { role: 'kasir', id_user: 'USR-005' }, storage);
+
+  assert.equal(member.status_akun, 'aktif');
+  assert.equal(app.loginMember(member.email, 'kasir123', storage)?.role, 'member');
+  assert.equal(storage.getItem('member_gym'), memberGym);
 });

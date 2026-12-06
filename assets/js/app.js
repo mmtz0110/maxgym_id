@@ -259,6 +259,42 @@
     return { ...user, password: undefined };
   }
 
+  function createMemberByCashier(data, cashierSession, storage = root.localStorage) {
+    initializeStore(storage);
+    if (!cashierSession || !canAccessAdminModule(cashierSession.role, 'members')) {
+      throw new Error('Akses kasir diperlukan untuk membuat akun member.');
+    }
+    const required = ['nama_lengkap', 'email', 'no_telepon', 'password'];
+    if (required.some((key) => !String(data[key] || '').trim())) {
+      throw new Error('Lengkapi nama, email, nomor telepon, dan password.');
+    }
+    if (String(data.password).length < 6) throw new Error('Password minimal 6 karakter.');
+
+    const users = readList(storage, 'users');
+    const email = String(data.email).trim().toLowerCase();
+    if (users.some((user) => String(user.email || '').toLowerCase() === email)) {
+      throw new Error('Email sudah terdaftar.');
+    }
+
+    const user = {
+      id_user: `USR-${Date.now()}`,
+      nama_lengkap: String(data.nama_lengkap).trim(),
+      tempat_lahir: String(data.tempat_lahir || '').trim(),
+      tanggal_lahir: String(data.tanggal_lahir || '').trim(),
+      jenis_kelamin: String(data.jenis_kelamin || '').trim(),
+      no_telepon: String(data.no_telepon).trim(),
+      email,
+      alamat: String(data.alamat || '').trim(),
+      password: String(data.password),
+      role: 'member',
+      status_akun: 'aktif',
+      created_at: new Date().toISOString(),
+    };
+    users.push(user);
+    writeList(storage, 'users', users);
+    return { ...user, password: undefined };
+  }
+
   function getMemberGym(userId, storage = root.localStorage) {
     return readList(storage, 'member_gym')
       .filter((member) => member.id_user === userId)
@@ -698,6 +734,22 @@
     const gymMonths = root.document.querySelector('#gym-months');
     const ptMonths = root.document.querySelector('#pt-months');
     const checkoutModal = new root.bootstrap.Modal(root.document.querySelector('#checkout-modal'));
+    if (tarif) {
+      const gymOneMonth = tarif.hitungDaftarBaru(1);
+      const ptMonthly = tarif.hitungPT('bulanan', 1);
+      const ptThree = tarif.hitungPT('paket_3', 3);
+      const ptFour = tarif.hitungPT('paket_4', 4);
+      const setText = (selector, text) => { const element = root.document.querySelector(selector); if (element) element.textContent = text; };
+      setText('#gym-rate-label', `${formatRupiah(tarif.TARIF.GYM_PER_BULAN)} / bulan`);
+      setText('#gym-base-cost', formatRupiah(gymOneMonth.biayaLayanan));
+      setText('#gym-admin-cost', formatRupiah(gymOneMonth.biayaAdmin));
+      setText('#gym-total-cost', formatRupiah(gymOneMonth.totalBayar));
+      setText('#pt-monthly-copy', `${formatRupiah(ptMonthly.totalBayar)} per bulan.`);
+      setText('#pt-3-copy', `${formatRupiah(ptThree.totalBayar)}.`);
+      setText('#pt-4-copy', `${formatRupiah(ptFour.totalBayar)} setelah diskon ${formatRupiah(ptFour.diskon)}.`);
+      setText('#pt-base-cost', formatRupiah(ptMonthly.totalBayar));
+      setText('#pt-total-cost', formatRupiah(ptMonthly.totalBayar));
+    }
     let gymMode = new URLSearchParams(root.location.search).get('mode') === 'extend' || member ? 'extend' : 'new';
     let checkoutKind = 'gym';
 
@@ -1268,9 +1320,7 @@
     });
 
     const loginForm = root.document.querySelector('#login-form');
-    const registerForm = root.document.querySelector('#register-form');
     bindFieldErrorClearing(loginForm);
-    bindFieldErrorClearing(registerForm);
     loginForm.addEventListener('submit', (event) => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -1286,19 +1336,7 @@
       root.location.assign('dashboard.html');
     });
 
-    registerForm.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const message = root.document.querySelector('#register-message');
-      if (!form.reportValidity()) return;
-      try {
-        registerUser(Object.fromEntries(new FormData(form).entries()));
-        form.reset();
-        showFormMessage(message, 'Pendaftaran terkirim. Akun dapat digunakan setelah disetujui admin.', 'success');
-      } catch (error) {
-        showFormError(form, message, error);
-      }
-    });
+
   }
 
   const api = {
@@ -1314,6 +1352,7 @@
     canAccessAdminModule,
     logout,
     registerUser,
+    createMemberByCashier,
     getMemberGym,
     isGymActive,
     createTransaction,

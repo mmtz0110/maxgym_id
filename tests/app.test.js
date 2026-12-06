@@ -135,3 +135,43 @@ test('header hides on downward scroll and returns on upward scroll', () => {
   assert.equal(shouldHideHeader(40, 100, true), false);
   assert.equal(shouldHideHeader(170, 169, true), true);
 });
+test('cashier-created member is active, login-enabled, and has no gym record', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+
+  const memberGym = JSON.parse(storage.getItem('member_gym'));
+  const member = app.createMemberByCashier({
+    nama_lengkap: 'Kasir Member Baru',
+    email: 'kasir-member@maxgym.id',
+    no_telepon: '081299990001',
+    alamat: 'Bandung',
+    password: 'member123',
+  }, { role: 'kasir', id_user: 'USR-005' }, storage);
+
+  assert.equal(member.role, 'member');
+  assert.equal(member.status_akun, 'aktif');
+  assert.equal(app.loginMember(member.email, 'member123', storage)?.role, 'member');
+  assert.deepEqual(JSON.parse(storage.getItem('member_gym')), memberGym);
+  assert.equal(JSON.parse(storage.getItem('users')).find((user) => user.id_user === member.id_user).status_akun, 'aktif');
+});
+
+test('cashier member creation rejects unauthorized roles and duplicate email', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+
+  assert.throws(() => app.createMemberByCashier({
+    nama_lengkap: 'Unauthorized', email: 'unauthorized@maxgym.id', no_telepon: '0812', password: 'member123',
+  }, { role: 'member' }, storage), /Akses kasir diperlukan/);
+  assert.throws(() => app.createMemberByCashier({
+    nama_lengkap: 'Duplikat', email: 'RIZKY@MAXGYM.ID', no_telepon: '0812', password: 'member123',
+  }, { role: 'kasir' }, storage), /Email sudah terdaftar/);
+});
+
+test('public login HTML renders login only without registration', () => {
+  const fs = require('node:fs');
+  const html = fs.readFileSync(require('node:path').join(__dirname, '../index.html'), 'utf8');
+  assert.doesNotMatch(html, /register-panel|tab-register|register-form|data-auth-tab="register"/);
+  assert.match(html, /id="login-form"/);
+});

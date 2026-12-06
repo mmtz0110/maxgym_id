@@ -33,7 +33,6 @@
       <nav aria-label="Pilihan akun">
         <div class="auth-tabs" role="tablist" aria-label="Masuk atau daftar">
           <button class="auth-tab" id="tab-login" type="button" role="tab" aria-selected="true" aria-controls="login-panel" data-auth-tab="login">Masuk</button>
-          <button class="auth-tab" id="tab-register" type="button" role="tab" aria-selected="false" aria-controls="register-panel" data-auth-tab="register">Daftar</button>
         </div>
       </nav>
 
@@ -62,53 +61,6 @@
           </div>
           <p class="demo-note">Pilih akun demo untuk mengisi email dan password.</p>
         </div>
-      </section>
-
-      <section id="register-panel" class="auth-form" role="tabpanel" aria-labelledby="tab-register" data-auth-panel="register" hidden>
-        <h2 class="form-heading">Daftar member</h2>
-        <p class="form-intro">Isi data diri. Pendaftaran akan menunggu validasi front office.</p>
-        <form id="register-form" novalidate>
-          <div class="field-group">
-            <label class="form-label" for="register-name">Nama lengkap</label>
-            <input class="form-control" id="register-name" name="nama_lengkap" autocomplete="name" required>
-          </div>
-          <div class="row g-2">
-            <div class="col-6 field-group">
-              <label class="form-label" for="register-birthplace">Tempat lahir</label>
-              <input class="form-control" id="register-birthplace" name="tempat_lahir" required>
-            </div>
-            <div class="col-6 field-group">
-              <label class="form-label" for="register-birthdate">Tanggal lahir</label>
-              <input class="form-control" id="register-birthdate" name="tanggal_lahir" type="date" required>
-            </div>
-          </div>
-          <div class="row g-2">
-            <div class="col-6 field-group">
-              <label class="form-label" for="register-gender">Jenis kelamin</label>
-              <select class="form-select" id="register-gender" name="jenis_kelamin" required>
-                <option value="">Pilih</option><option value="L">Laki-laki</option><option value="P">Perempuan</option>
-              </select>
-            </div>
-            <div class="col-6 field-group">
-              <label class="form-label" for="register-phone">Nomor telepon</label>
-              <input class="form-control" id="register-phone" name="no_telepon" type="tel" autocomplete="tel" required>
-            </div>
-          </div>
-          <div class="field-group">
-            <label class="form-label" for="register-email">Email</label>
-            <input class="form-control" id="register-email" name="email" type="email" autocomplete="email" required>
-          </div>
-          <div class="field-group">
-            <label class="form-label" for="register-address">Alamat</label>
-            <textarea class="form-control" id="register-address" name="alamat" rows="2" required></textarea>
-          </div>
-          <div class="field-group">
-            <label class="form-label" for="register-password">Password</label>
-            <input class="form-control" id="register-password" name="password" type="password" autocomplete="new-password" minlength="6" required>
-          </div>
-          <button class="btn btn-primary btn-block btn-icon" type="submit"><i class="bi bi-person-plus" aria-hidden="true"></i>Kirim pendaftaran</button>
-          <div class="form-message" id="register-message" role="status" aria-live="polite"></div>
-        </form>
       </section>
 
       <div class="local-notice"><i class="bi bi-hdd" aria-hidden="true"></i><span>Mode demo. Data tersimpan di browser ini saja, tanpa database atau server.</span></div>
