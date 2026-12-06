@@ -160,7 +160,7 @@
   }
 
   function guardRoute(page, storage = root.localStorage) {
-    if (!page || page === 'login') return null;
+    if (!page || page === 'login' || page === 'admin-login' || page === 'admin-dashboard') return null;
     const session = getSession(storage);
     if (!session) return 'index.html';
     if (page === 'admin' && session.role !== 'admin') return 'dashboard.html';
@@ -168,7 +168,7 @@
   }
 
   function guardAdminRoute(session, pageRole = 'admin') {
-    if (!session || session.role !== pageRole) return '../index.html';
+    if (!session || session.role !== pageRole) return 'index.html';
     return null;
   }
 

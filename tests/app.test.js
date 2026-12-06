@@ -27,9 +27,17 @@ test('store seeds five accounts with two admin users', () => {
 });
 
 test('admin route guard allows admins and rejects guests or members', () => {
-  assert.equal(guardAdminRoute(null), '../index.html');
-  assert.equal(guardAdminRoute({ role: 'member' }), '../index.html');
+  assert.equal(guardAdminRoute(null), 'index.html');
+  assert.equal(guardAdminRoute({ role: 'member' }), 'index.html');
   assert.equal(guardAdminRoute({ role: 'admin' }), null);
+});
+
+test('member guard does not redirect the private admin login or dashboard', () => {
+  const storage = createStorage();
+  initializeStore(storage);
+
+  assert.equal(guardRoute('admin-login', storage), null);
+  assert.equal(guardRoute('admin-dashboard', storage), null);
 });
 
 test('login stores the authenticated member session', () => {

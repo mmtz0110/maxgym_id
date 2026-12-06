@@ -394,7 +394,7 @@ test('member CRUD does not expose status editing and preserves approval status o
   listeners.get('submit')({ target: form, preventDefault() {} });
   const createdMember = JSON.parse(storage.getItem('users'))
     .find((user) => user.email === 'new-crud-member@maxgym.id');
-  assert.equal(Object.hasOwn(createdMember, 'status_akun'), false);
+  assert.equal(createdMember.status_akun, 'menunggu');
 });
 
 test('report CSV rows are separated by actual newline characters', async () => {

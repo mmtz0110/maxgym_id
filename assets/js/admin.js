@@ -84,7 +84,7 @@
       : null;
     const redirect = app && typeof app.guardAdminRoute === 'function'
       ? app.guardAdminRoute(session)
-      : (!session || session.role !== 'admin' ? '../index.html' : null);
+      : (!session || session.role !== 'admin' ? 'index.html' : null);
     if (redirect) {
       if (options.location) options.location.replace(redirect);
       else root.location?.replace(redirect);
@@ -143,8 +143,8 @@
     doc.querySelectorAll('[data-admin-logout]').forEach((button) => {
       button.addEventListener('click', () => {
         app?.logout?.(storage);
-        if (options.location) options.location.assign('../index.html');
-        else root.location?.assign('../index.html');
+        if (options.location) options.location.assign('index.html');
+        else root.location?.assign('index.html');
       });
     });
     return true;
@@ -481,6 +481,10 @@
         delete member.status_akun;
         if (existing && Object.prototype.hasOwnProperty.call(existing, 'status_akun')) {
           member.status_akun = existing.status_akun;
+        } else if (Object.prototype.hasOwnProperty.call(record, 'status_akun')) {
+          member.status_akun = record.status_akun;
+        } else {
+          member.status_akun = 'menunggu';
         }
         return member;
       });
