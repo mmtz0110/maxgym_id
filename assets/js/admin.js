@@ -589,10 +589,17 @@
 
   function refreshEmployeeQr(employeeId, storage = root.localStorage) {
     if (!storage || employeeId === undefined || employeeId === null) return null;
+    const session = getApp()?.getSession?.(storage);
+    assertQrModuleAccess(session?.role);
+    return refreshEmployeeQrForRole(employeeId, storage, session.role);
+  }
+
+  function refreshEmployeeQrForRole(employeeId, storage, role) {
+    assertQrModuleAccess(role);
     const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
     const employee = employees.find((entry) => String(entry.id || entry.id_user) === String(employeeId));
     if (!employee) return null;
-    const payload = generateQrForRecord('Pegawai', employeeId, storage).payload;
+    const payload = generateQrForRecordForRole('Pegawai', employeeId, storage, role).payload;
     employee.qrPayload = payload;
     delete employee.qrRefreshedAt;
     writeAdminValue(storage, ADMIN_STORAGE_KEYS.employees, employees);
@@ -1052,11 +1059,11 @@
   }
 
   function qrMarkup(data, storage, role) {
-    const isSuperAdmin = normalizeAdminRole(role) === 'super_admin';
-    const categories = isSuperAdmin ? Object.entries(QR_CATEGORIES) : Object.entries(QR_CATEGORIES).filter(([key]) => key !== 'penjaga');
+    assertQrModuleAccess(role ?? getApp()?.getSession?.(storage)?.role);
+    const categories = Object.entries(QR_CATEGORIES);
     return `<div class="admin-qr-grid">${categories.map(([key, title]) => {
       const sources = getQrSourceRecords(key, storage);
-      const records = getQrRecords(title, storage);
+      const records = getQrRecordsForRole(title, storage, role ?? getApp()?.getSession?.(storage)?.role);
       const rows = sources.map((source) => {
         const record = records.find((entry) => entry.recordId === source.recordId);
         return `<article class="admin-qr-record"><div class="admin-qr-record__identity"><strong>${escapeHTML(record?.name || source.name)}</strong><span>${escapeHTML(source.recordId)}</span></div>${record ? `<div class="admin-qr-code" data-qr-image data-qr-payload="${escapeHTML(record.payload)}" role="img" aria-label="Kode QR ${escapeHTML(record.name)}"></div><code>${escapeHTML(record.payload)}</code><form class="admin-qr-edit" data-qr-edit-form data-qr-id="${escapeHTML(record.id)}"><label class="admin-field"><span>Nama pada QR</span><input class="form-control" name="name" value="${escapeHTML(record.name)}" required></label><button class="admin-button admin-button--quiet" type="submit">Simpan nama</button></form><div class="admin-qr-record__actions"><button class="admin-button admin-button--quiet" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat ulang tampilan</button><button class="admin-button admin-button--danger" type="button" data-action="delete-qr-record" data-qr-id="${escapeHTML(record.id)}">Hapus QR</button></div>` : `<p class="admin-empty">QR belum dibuat untuk identitas ini.</p><button class="admin-button" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat QR</button>`}<p class="admin-qr-record__notice" data-qr-notice role="status" aria-live="polite"></p></article>`;
@@ -1700,7 +1707,12 @@
     writeAdminValue(storage, QR_STORAGE_KEY, records);
   }
 
-  function getQrRecords(category, storage = root.localStorage) {
+  function assertQrModuleAccess(role) {
+    if (!canAccessAdminModule(role, 'qr')) throw new Error('Akses modul QR ditolak.');
+  }
+
+  function getQrRecordsForRole(category, storage, role) {
+    assertQrModuleAccess(role);
     const key = normalizeQrCategory(category);
     if (!storage) return [];
     initializeQrRecords(storage);
@@ -1708,7 +1720,13 @@
       String(record.category || '').toLowerCase() === key);
   }
 
-  function generateQrForRecord(category, recordId, storage = root.localStorage) {
+  function getQrRecords(category, storage = root.localStorage) {
+    const role = getApp()?.getSession?.(storage)?.role;
+    return getQrRecordsForRole(category, storage, role);
+  }
+
+  function generateQrForRecordForRole(category, recordId, storage, role) {
+    assertQrModuleAccess(role);
     const key = normalizeQrCategory(category);
     if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
     const normalizedId = String(recordId || '').trim();
@@ -1724,6 +1742,11 @@
     records.push(qrRecord);
     writeAdminValue(storage, QR_STORAGE_KEY, records);
     return qrRecord;
+  }
+
+  function generateQrForRecord(category, recordId, storage = root.localStorage) {
+    const role = getApp()?.getSession?.(storage)?.role;
+    return generateQrForRecordForRole(category, recordId, storage, role);
   }
 
   function updateQrRecordName(id, name, storage) {
@@ -1872,10 +1895,16 @@
   }
 
   async function downloadQrArchive(category, storage = root.localStorage) {
+    const role = getApp()?.getSession?.(storage)?.role;
+    return downloadQrArchiveForRole(category, storage, role);
+  }
+
+  async function downloadQrArchiveForRole(category, storage, role) {
+    assertQrModuleAccess(role);
     const key = normalizeQrCategory(category);
     if (typeof root.JSZip !== 'function') throw new Error('Pustaka ZIP tidak tersedia. Periksa koneksi internet, lalu muat ulang halaman.');
     if (!storage || !root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan unduhan ZIP.');
-    const records = getQrRecords(QR_CATEGORIES[key], storage);
+    const records = getQrRecordsForRole(QR_CATEGORIES[key], storage, role);
     const sources = getQrSourceRecords(key, storage);
     const activeRecords = records.filter((record) => sources.some((source) => source.recordId === record.recordId));
     if (!activeRecords.length) throw new Error(`Belum ada QR kategori ${QR_CATEGORIES[key]} untuk diunduh.`);
@@ -1895,7 +1924,11 @@
     root.document.body.appendChild(link);
     link.click();
     link.remove?.();
-    root.URL.revokeObjectURL(link.href);
+    deferObjectUrlRevocation(link.href);
+  }
+
+  function deferObjectUrlRevocation(url) {
+    (root.setTimeout || setTimeout)(() => root.URL.revokeObjectURL(url), 1000);
   }
 
   function reportTable(report) {
@@ -1922,7 +1955,7 @@
     root.document.body.appendChild(link);
     link.click();
     link.remove?.();
-    root.URL.revokeObjectURL(link.href);
+    deferObjectUrlRevocation(link.href);
   }
 
   function addPencairanRow(name, amount, date, storage) {
@@ -1952,6 +1985,8 @@
       const form = event.target.closest?.('[data-qr-edit-form], [data-pencairan-form]');
       if (!form) return;
       if (!form.matches?.('[data-qr-edit-form], [data-pencairan-form]')) return;
+      const formModule = form.matches('[data-qr-edit-form]') ? 'qr' : 'reports';
+      if (!canAccessAdminModule(normalizeAdminRole(session?.role), formModule)) return;
       event.preventDefault();
       const container = form.closest('[data-admin-content]');
       try {
@@ -1979,17 +2014,21 @@
       if (!canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       try {
         if (action === 'generate-all-qr') {
+          assertQrModuleAccess(session?.role);
           const key = normalizeQrCategory(target.dataset.category);
-          getQrSourceRecords(key, storage).forEach((source) => generateQrForRecord(key, source.recordId, storage));
+          getQrSourceRecords(key, storage).forEach((source) => generateQrForRecordForRole(key, source.recordId, storage, session?.role));
           renderActive('qr');
         } else if (action === 'generate-qr-record') {
-          generateQrForRecord(target.dataset.category, target.dataset.id, storage);
+          assertQrModuleAccess(session?.role);
+          generateQrForRecordForRole(target.dataset.category, target.dataset.id, storage, session?.role);
           renderActive('qr');
         } else if (action === 'delete-qr-record') {
+          assertQrModuleAccess(session?.role);
           deleteQrRecord(target.dataset.qrId, storage);
           renderActive('qr');
         } else if (action === 'download-qr-archive') {
-          await downloadQrArchive(target.dataset.category, storage);
+          assertQrModuleAccess(session?.role);
+          await downloadQrArchiveForRole(target.dataset.category, storage, session?.role);
           setTaskSixNotice(target.closest('[data-qr-category]'), 'Arsip ZIP berhasil diunduh.', false, '[data-qr-category-notice]');
         } else if (action === 'report-pdf' || action === 'report-doc') {
           const type = target.dataset.reportType;

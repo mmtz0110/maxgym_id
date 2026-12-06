@@ -649,7 +649,7 @@
     const doc = options.document || root.document;
     const settings = getGymSettings(options.storage || root.localStorage);
     if (!doc?.querySelectorAll) return settings;
-    doc.querySelectorAll('footer.app-footer-note').forEach((footer) => {
+    doc.querySelectorAll('footer[data-gym-footer]').forEach((footer) => {
       footer.dataset ||= {};
       if (!Object.prototype.hasOwnProperty.call(footer.dataset, 'gymFooterOriginal')) {
         footer.dataset.gymFooterOriginal = footer.innerHTML || '';

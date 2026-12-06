@@ -64,7 +64,7 @@ function createAdminHarness(storage, documentOptions = {}) {
     createElement: documentOptions.createElement || (() => ({ click() {} })),
   };
   const app = {
-    getSession: () => ({ role: 'admin', id_user: 'USR-004' }),
+    getSession: () => ({ role: Object.prototype.hasOwnProperty.call(documentOptions, 'role') ? documentOptions.role : 'admin', id_user: 'USR-004' }),
     guardAdminRoute: () => null,
   };
 
@@ -648,6 +648,7 @@ test('employee QR payload follows Task 4 lowercase categories', () => {
 
 test('refreshEmployeeQr preserves stable lowercase payload for unchanged employee', () => {
   const storage = createStorage();
+  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
   storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-TEST', name: 'Demo Employee' }]));
 
   const first = refreshEmployeeQr('EMP-TEST', storage);
@@ -910,6 +911,7 @@ test('cashier member creation success remains visible after modal closes', () =>
 test('QR identity persists across initialization until explicitly deleted', () => {
   const storage = createStorage();
   const employee = buildDummyAdminData(storage).employees[0];
+  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
   const first = generateQrForRecord('Pegawai', employee.id, storage);
 
   assert.equal(first.payload, `MAXGYM:pegawai:${employee.id}`);
@@ -928,6 +930,7 @@ test('QR identity persists across initialization until explicitly deleted', () =
 test('QR download archive includes selected category', async () => {
   const storage = createStorage();
   const { employees } = buildDummyAdminData(storage);
+  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
   generateQrForRecord('Pegawai', employees[0].id, storage);
   const memberId = JSON.parse(storage.getItem('users')).find((user) => user.role === 'member').id_user;
   generateQrForRecord('Member', memberId, storage);
@@ -936,7 +939,10 @@ test('QR download archive includes selected category', async () => {
   const previousDocument = globalThis.document;
   const previousCreateObjectURL = globalThis.URL.createObjectURL;
   const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
+  const previousSetTimeout = globalThis.setTimeout;
   const files = [];
+  const revocations = [];
+  const deferred = [];
   let clicked = false;
   globalThis.JSZip = class {
     file(name, contents) { files.push({ name, contents }); }
@@ -956,16 +962,22 @@ test('QR download archive includes selected category', async () => {
     body: { appendChild() {} },
   };
   globalThis.URL.createObjectURL = () => 'blob:qr-archive';
-  globalThis.URL.revokeObjectURL = () => {};
+  globalThis.URL.revokeObjectURL = (url) => revocations.push(url);
+  globalThis.setTimeout = (callback, delay) => { deferred.push({ callback, delay }); return deferred.length; };
 
   try {
     await downloadQrArchive('Pegawai', storage);
+    assert.deepEqual(revocations, []);
+    assert.ok(deferred[0]?.delay >= 1000);
+    deferred[0]?.callback();
+    assert.deepEqual(revocations, ['blob:qr-archive']);
   } finally {
     globalThis.JSZip = previousZip;
     globalThis.QRCode = previousQrCode;
     globalThis.document = previousDocument;
     globalThis.URL.createObjectURL = previousCreateObjectURL;
     globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+    globalThis.setTimeout = previousSetTimeout;
   }
 
   assert.equal(clicked, true);
@@ -1014,8 +1026,9 @@ test('gym settings appear in public and admin footers', () => {
   assert.equal(defaults.address, 'Jl. Merdeka No. 18, Bandung');
   assert.equal(defaults.phone, '022-7000-0000');
   assert.equal(defaults.openingHours, '06:00–22:00');
-  const footer = { innerHTML: '' };
-  app.renderGymFooters({ document: { querySelectorAll: () => [footer] }, storage });
+  const footer = { innerHTML: '', dataset: {} };
+  const unrelatedFooter = { innerHTML: 'Unmanaged footer', dataset: {} };
+  app.renderGymFooters({ document: { querySelectorAll: (selector) => selector === 'footer[data-gym-footer]' ? [footer] : [] }, storage });
 
   assert.deepEqual(app.getGymSettings(storage), settings);
   const settingsForm = renderAdminModule('settings', { storage, role: 'admin' });
@@ -1027,8 +1040,10 @@ test('gym settings appear in public and admin footers', () => {
   assert.match(footer.innerHTML, /08000000000/);
   assert.match(footer.innerHTML, /info@maxgym\.test/);
   assert.match(footer.innerHTML, /07\.00-21\.00/);
+  assert.equal(unrelatedFooter.innerHTML, 'Unmanaged footer');
   ['index.html', 'dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'admin/index.html', 'admin/dashboard.html']
-    .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /<footer class="app-footer-note/));
+    .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /<footer class="app-footer-note[^>]*data-gym-footer/));
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'layanan.html'), 'utf8'), /<footer class="app-footer-note" data-gym-footer role="contentinfo">Bukti pembayaran hanya disimpan sebagai simulasi di browser ini\.<\/footer>/);
 });
 
 test('manual Pencairan-Akhir rows are included in both report datasets', () => {
@@ -1091,4 +1106,87 @@ test('QR archive and report failures are shown as errors', async () => {
   assert.match(reportNotice.textContent, /Jendela laporan tidak dapat dibuka/);
   assert.equal(reportNotice.role, 'alert');
   assert.doesNotMatch(reportNotice.textContent, /berhasil/i);
+});
+
+
+test('Kasir can manage Penjaga QR while unauthorized and missing roles are denied', async () => {
+  const cashierStorage = createStorage();
+  buildDummyAdminData(cashierStorage);
+  cashierStorage.setItem('session', JSON.stringify({ id_user: 'USR-005', role: 'kasir' }));
+  const penjaga = getQrRecords('Penjaga', cashierStorage);
+  assert.ok(penjaga.length > 0);
+  assert.match(renderAdminModule('qr', { storage: cashierStorage, role: 'kasir' }), /QR Penjaga/);
+  assert.equal(generateQrForRecord('Penjaga', penjaga[0].recordId, cashierStorage).payload, penjaga[0].payload);
+
+  const pendingRecords = getQrRecords('Penjaga', cashierStorage).slice(1);
+  cashierStorage.setItem('admin_qr_records', JSON.stringify([
+    ...pendingRecords,
+    ...getQrRecords('Pegawai', cashierStorage),
+    ...getQrRecords('Member', cashierStorage),
+  ]));
+  const cashierHarness = createAdminHarness(cashierStorage, { role: 'kasir' });
+  await cashierHarness.listeners.get('click')({
+    target: { dataset: { action: 'generate-qr-record', category: 'penjaga', id: penjaga[0].recordId }, closest(selector) { return selector === '[data-action]' ? this : null; } },
+  });
+  assert.ok(getQrRecords('Penjaga', cashierStorage).some((record) => record.recordId === penjaga[0].recordId));
+
+  const memberStorage = createStorage();
+  buildDummyAdminData(memberStorage);
+  memberStorage.setItem('session', JSON.stringify({ id_user: 'USR-001', role: 'member' }));
+  assert.throws(() => getQrRecords('Penjaga', memberStorage), /Akses modul QR ditolak/);
+  assert.throws(() => generateQrForRecord('Pegawai', 'EMP-001', memberStorage), /Akses modul QR ditolak/);
+
+  const beforeDeniedAction = getQrRecords('Penjaga', cashierStorage).length;
+  const memberHarness = createAdminHarness(memberStorage, { role: 'member' });
+  memberHarness.listeners.get('click')({
+    target: { dataset: { action: 'generate-qr-record', category: 'penjaga', id: penjaga[0].recordId }, closest(selector) { return selector === '[data-action]' ? this : null; } },
+  });
+  assert.equal(getQrRecords('Penjaga', cashierStorage).length, beforeDeniedAction);
+
+  const guestStorage = createStorage();
+  assert.throws(() => getQrRecords('Pegawai', guestStorage), /Akses modul QR ditolak/);
+  assert.throws(() => generateQrForRecord('Pegawai', 'EMP-001', guestStorage), /Akses modul QR ditolak/);
+  await assert.rejects(downloadQrArchive('Pegawai', guestStorage), /Akses modul QR ditolak/);
+});
+
+test('DOC report download defers object URL revocation', async () => {
+  const storage = createStorage();
+  const { listeners, document } = createAdminHarness(storage);
+  const previousDocument = globalThis.document;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
+  const previousSetTimeout = globalThis.setTimeout;
+  const revocations = [];
+  const deferred = [];
+  let clicked = false;
+  const link = { click() { clicked = true; }, remove() {} };
+  document.body = { appendChild() {} };
+  document.createElement = () => link;
+  globalThis.document = document;
+  globalThis.URL.createObjectURL = () => 'blob:report-doc';
+  globalThis.URL.revokeObjectURL = (url) => revocations.push(url);
+  globalThis.setTimeout = (callback, delay) => { deferred.push({ callback, delay }); return deferred.length; };
+  const card = { querySelector: () => ({ value: '2026-12-06' }) };
+  const target = {
+    dataset: { action: 'report-doc', reportType: 'data-member' },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-report-card]') return card;
+      return null;
+    },
+  };
+
+  try {
+    await listeners.get('click')({ target });
+    assert.equal(clicked, true);
+    assert.deepEqual(revocations, []);
+    assert.ok(deferred[0]?.delay >= 1000);
+    deferred[0]?.callback();
+    assert.deepEqual(revocations, ['blob:report-doc']);
+  } finally {
+    globalThis.document = previousDocument;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+    globalThis.setTimeout = previousSetTimeout;
+  }
 });
