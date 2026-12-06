@@ -102,6 +102,28 @@ test('employee attendance captures immutable timestamp and job title', () => {
   assert.match(html, /Tambah Absen/);
 });
 
+test('new manual member attendance is forced to Hadir and edits may become Selesai', () => {
+  const storage = createStorage();
+  const created = saveMemberAttendance({ memberId: 'USR-M1', name: 'Budi', status: 'Selesai' }, storage, new Date(2026, 11, 6, 18, 42));
+
+  assert.equal(created.status, 'Hadir');
+
+  const edited = saveMemberAttendance({ id: created.id, memberId: 'USR-M1', name: 'Budi', status: 'Selesai' }, storage, new Date(2026, 11, 7, 20, 0));
+  assert.equal(edited.status, 'Selesai');
+  assert.equal(edited.date, '2026-12-06');
+  assert.equal(edited.time, '18:42');
+});
+
+test('member attendance lookup includes phone in searchable row data', () => {
+  const storage = createStorage();
+  storage.setItem('users', JSON.stringify([
+    { id_user: 'USR-M1', role: 'member', nama_lengkap: 'Budi', no_telepon: '081234567890' },
+  ]));
+
+  const html = renderAdminModule('member-attendance', { storage });
+  assert.match(html, /data-search="[^"]*081234567890[^"]*"/);
+});
+
 test('manual member attendance captures immutable timestamp', () => {
   const storage = createStorage();
   const now = new Date(2026, 11, 6, 18, 42);
