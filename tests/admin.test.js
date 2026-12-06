@@ -392,7 +392,7 @@ test('approved registration queue remains sourced from the existing users API', 
   assert.match(html, /data-action="reject-registration"/);
 });
 
-test('member CRUD does not expose status editing and preserves approval status on save', () => {
+test('member profile editing preserves approval status and generic add cannot create an account', () => {
   const storage = createStorage();
   const app = require('../assets/js/app.js');
   app.initializeStore(storage);
@@ -426,9 +426,10 @@ test('member CRUD does not expose status editing and preserves approval status o
   form.elements[1].value = 'New CRUD Member';
   form.elements[2].value = 'new-crud-member@maxgym.id';
   listeners.get('submit')({ target: form, preventDefault() {} });
-  const createdMember = JSON.parse(storage.getItem('users'))
+  const genericCreatedMember = JSON.parse(storage.getItem('users'))
     .find((user) => user.email === 'new-crud-member@maxgym.id');
-  assert.equal(createdMember.status_akun, 'aktif');
+  assert.equal(genericCreatedMember, undefined);
+  assert.equal(JSON.parse(storage.getItem('users')).some((user) => user.password === 'member123'), false);
 });
 
 test('report CSV rows are separated by actual newline characters', async () => {
@@ -484,4 +485,59 @@ test('cashier creation handler creates active member and does not alter member_g
   assert.equal(member.status_akun, 'aktif');
   assert.equal(app.loginMember(member.email, 'kasir123', storage)?.role, 'member');
   assert.equal(storage.getItem('member_gym'), memberGym);
+});
+
+
+test('cashier member creation success remains visible after modal closes', () => {
+  const storage = createStorage();
+  const app = require('../assets/js/app.js');
+  app.initializeStore(storage);
+  const formListeners = new Map();
+  const mainListeners = new Map();
+  const modal = { hidden: false };
+  const notice = { hidden: true, className: 'admin-notice', textContent: '' };
+  const fields = [
+    { name: 'nama_lengkap', value: 'Modal Member' },
+    { name: 'email', value: 'modal-member@maxgym.id' },
+    { name: 'no_telepon', value: '08128880000' },
+    { name: 'password', value: 'secure123' },
+    { name: 'alamat', value: 'Bandung' },
+  ];
+  const form = {
+    dataset: {},
+    elements: fields,
+    addEventListener: (type, listener) => formListeners.set(type, listener),
+    reset() { this.wasReset = true; },
+  };
+  const main = {
+    dataset: {},
+    addEventListener: (type, listener) => mainListeners.set(type, listener),
+    querySelector: () => null,
+  };
+  const closeButton = { click() { modal.hidden = true; } };
+  const document = {
+    body: { dataset: { page: 'admin-dashboard' } },
+    querySelector(selector) {
+      if (selector === '#admin-main') return main;
+      if (selector === '#create-member-form') return form;
+      if (selector === '#admin-global-notice') return notice;
+      if (selector === '#create-member-modal [data-bs-dismiss="modal"]') return closeButton;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+
+  require('../assets/js/admin.js').initAdminShell({
+    document,
+    storage,
+    app: { ...app, getSession: () => ({ role: 'kasir', id_user: 'USR-005' }), guardAdminRoute: () => null },
+  });
+  formListeners.get('submit')({ preventDefault() {} });
+
+  assert.equal(modal.hidden, true);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.className, /success/);
+  assert.match(notice.textContent, /berhasil didaftarkan/);
+  assert.equal(form.wasReset, true);
+  assert.equal(app.loginMember('modal-member@maxgym.id', 'secure123', storage)?.role, 'member');
 });
