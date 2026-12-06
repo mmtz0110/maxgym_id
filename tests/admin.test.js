@@ -23,6 +23,8 @@ const {
   saveMemberAttendance,
   decodeAttendancePayload,
   recordScanAction,
+  openAdminModal,
+  closeAdminModal,
 } = require('../assets/js/admin.js');
 
 function createStorage() {
@@ -55,6 +57,146 @@ function createAdminHarness(storage, documentOptions = {}) {
   require('../assets/js/admin.js').initAdminShell({ document, storage, app });
   return { listeners, main, document };
 }
+
+function createModalHarness(storage, role = 'admin') {
+  const listeners = new Map();
+  const main = {
+    dataset: {},
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    querySelector: () => null,
+  };
+  const title = { textContent: '' };
+  const fields = { innerHTML: '' };
+  const modalListeners = new Map();
+  const focusable = { focus() { this.focused = true; } };
+  const modal = {
+    shown: false,
+    hidden: false,
+    addEventListener: (type, listener) => modalListeners.set(type, listener),
+    querySelector: (selector) => ({
+      '[data-admin-modal-title]': title,
+      '[data-admin-modal-fields]': fields,
+      'input:not([type="hidden"]):not(:disabled), select:not(:disabled), textarea:not(:disabled)': focusable,
+    })[selector] || null,
+  };
+  const form = {
+    dataset: {},
+    elements: [],
+    reset() { this.wasReset = true; },
+    querySelector: () => null,
+    addEventListener() {},
+  };
+  const document = {
+    body: { dataset: { page: 'admin-dashboard' } },
+    querySelector(selector) {
+      if (selector === '#admin-main') return main;
+      if (selector === '#admin-record-modal') return modal;
+      if (selector === '#admin-record-form') return form;
+      if (selector === '[data-admin-modal-title]') return title;
+      if (selector === '[data-admin-modal-fields]') return fields;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  const app = {
+    getSession: () => ({ role, id_user: 'USR-004' }),
+    guardAdminRoute: () => null,
+  };
+  require('../assets/js/admin.js').initAdminShell({ document, storage, app });
+  return { listeners, main, document, modal, form, title, fields, modalListeners, focusable };
+}
+
+test('record module forms are hidden until add action', () => {
+  const storage = createStorage();
+  const modules = ['employees', 'members', 'products', 'expenses', 'payroll', 'staff'];
+
+  modules.forEach((moduleId) => {
+    const html = renderAdminModule(moduleId, { storage });
+    assert.match(html, new RegExp(`data-action="open-admin-modal" data-module="${moduleId}"`), moduleId);
+    assert.doesNotMatch(html, /<form[^>]*data-admin-form=/, moduleId);
+  });
+  assert.match(renderAdminModule('employee-attendance', { storage }), /data-action="open-employee-attendance"/);
+  assert.match(renderAdminModule('member-attendance', { storage }), /data-action="open-member-attendance"/);
+  assert.match(renderAdminModule('cashier', { storage }), /Keranjang dan pembayaran/);
+  const settingsHtml = renderAdminModule('settings', { storage });
+  assert.match(settingsHtml, /data-admin-form="settings"/);
+  assert.doesNotMatch(settingsHtml, /data-action="open-admin-modal"/);
+});
+
+test('edit action opens modal with selected record', () => {
+  const storage = createStorage();
+  storage.setItem('admin_products', JSON.stringify([
+    { id: 'PRD-EDIT', name: 'Handuk latihan', category: 'Perlengkapan', price: 35000, stock: 7, status: 'Aktif' },
+  ]));
+  const { modal, title, fields, modalListeners, focusable } = createModalHarness(storage);
+  const previousBootstrap = global.bootstrap;
+  global.bootstrap = { Modal: { getOrCreateInstance: () => ({ show: () => { modal.shown = true; }, hide: () => { modal.shown = false; } }) } };
+
+  try {
+    assert.equal(openAdminModal('products', 'PRD-EDIT'), true);
+    assert.equal(modal.shown, true);
+    assert.match(title.textContent, /Ubah/);
+    assert.match(fields.innerHTML, /name="name"[^>]*value="Handuk latihan"/);
+    assert.match(fields.innerHTML, /required/);
+    assert.equal(focusable.focused, true);
+    let prevented = false;
+    let propagationStopped = false;
+    modalListeners.get('keydown')({ key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() { propagationStopped = true; } });
+    assert.equal(prevented, true);
+    assert.equal(propagationStopped, true);
+    assert.equal(modal.shown, true);
+    modalListeners.get('shown.bs.modal')();
+    assert.equal(modal.shown, false);
+    assert.equal(openAdminModal('products', 'PRD-EDIT'), true);
+    modalListeners.get('shown.bs.modal')();
+    closeAdminModal();
+    assert.equal(modal.shown, false);
+  } finally {
+    if (previousBootstrap === undefined) delete global.bootstrap;
+    else global.bootstrap = previousBootstrap;
+  }
+});
+
+test('modal entry points retain cashier module guards', () => {
+  const storage = createStorage();
+  const { modal } = createModalHarness(storage, 'kasir');
+
+  assert.equal(openAdminModal('payroll'), false);
+  assert.equal(openAdminModal('staff'), false);
+  assert.equal(openAdminModal('products'), true);
+  assert.equal(modal.classList, undefined);
+  assert.equal(closeAdminModal(), true);
+});
+
+test('product CRUD modal does not mutate membership tariffs', () => {
+  const storage = createStorage();
+  storage.setItem('admin_products', JSON.stringify([]));
+  storage.setItem('member_gym', JSON.stringify([{ id: 'GYM-1', plan: 'Bulanan' }]));
+  storage.setItem('paket_pt', JSON.stringify([{ id: 'PT-1', jenis_paket: 'paket_3' }]));
+  const before = ['member_gym', 'paket_pt'].map((key) => storage.getItem(key));
+  const { listeners, form, modal } = createModalHarness(storage);
+  const previousBootstrap = global.bootstrap;
+  global.bootstrap = { Modal: { getOrCreateInstance: () => ({ show: () => { modal.shown = true; }, hide: () => { modal.shown = false; } }) } };
+
+  try {
+    assert.equal(openAdminModal('products'), true);
+    form.dataset.adminForm = 'products';
+    form.elements = [
+      { name: 'id', value: '' }, { name: 'name', value: 'Protein shake' },
+      { name: 'category', value: 'Nutrisi' }, { name: 'price', value: '22000' },
+      { name: 'stock', value: '12' }, { name: 'status', value: 'Aktif' },
+    ];
+    listeners.get('submit')({
+      preventDefault() {},
+      target: { closest: (selector) => selector === '[data-admin-form]' ? form : null },
+    });
+    assert.equal(JSON.parse(storage.getItem('admin_products'))[0].name, 'Protein shake');
+    assert.deepEqual(['member_gym', 'paket_pt'].map((key) => storage.getItem(key)), before);
+  } finally {
+    if (previousBootstrap === undefined) delete global.bootstrap;
+    else global.bootstrap = previousBootstrap;
+  }
+});
 
 test('dashboard keeps existing summary and adds the four operational counts', () => {
   const storage = createStorage();
@@ -682,7 +824,7 @@ test('member module exposes cashier account creation modal and preserves pending
   }, storage);
 
   const html = renderAdminModule('members', { storage });
-  assert.match(html, /Daftarkan Member/);
+  assert.match(html, /data-action="open-admin-modal" data-module="members">Tambah Member/);
   const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
   assert.match(dashboardHtml, /create-member-form/);
   assert.match(html, /data-action="approve-registration"/);

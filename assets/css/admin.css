@@ -227,6 +227,10 @@ body[data-page="admin-dashboard"] {
 .admin-section-heading p { max-width: 720px; margin: 0; color: #697386; }
 .admin-count { flex: 0 0 auto; color: #475569; font-size: 12px; font-weight: 700; }
 .admin-record-form { display: grid; gap: 14px; margin-bottom: 22px; padding: 16px; border: 1px solid #e5e9ef; border-radius: 8px; background: #f8fafc; }
+.admin-record-modal-dialog { width: min(100% - 1rem, 760px); margin: .5rem auto; }
+.admin-record-modal-content { max-height: calc(100dvh - 1rem); }
+.admin-record-modal-content .modal-body { max-height: min(72vh, 720px); overflow-y: auto; overscroll-behavior: contain; }
+.admin-record-modal-content .modal-footer .admin-button { min-width: 88px; }
 .admin-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .admin-field { min-width: 0; display: grid; gap: 6px; color: #475569; font-size: 12px; font-weight: 700; }
 .admin-field .form-control,
@@ -238,6 +242,48 @@ body[data-page="admin-dashboard"] {
 .admin-button { min-height: 44px; border: 1px solid #f97316; border-radius: 6px; padding: 8px 12px; color: #fff; background: #f97316; font-size: 12px; font-weight: 700; }
 .admin-button:hover { border-color: #ea580c; background: #ea580c; }
 .admin-button:disabled { cursor: not-allowed; opacity: .5; }
+.admin-nav-link,
+.admin-logout,
+.admin-button,
+.admin-shortcut,
+.admin-menu-button { cursor: pointer; }
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-button:active,
+#admin-record-modal .admin-button:active,
+#employee-attendance-modal .admin-button:active,
+#member-attendance-modal .admin-button:active,
+#create-member-modal .admin-button:active { border-color: #c2410c; background: #c2410c; }
+.admin-nav-link:focus-visible,
+.admin-logout:focus-visible,
+.admin-shortcut:focus-visible,
+.admin-menu-button:focus-visible,
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-button:focus-visible,
+#admin-record-modal .admin-button:focus-visible,
+#employee-attendance-modal .admin-button:focus-visible,
+#member-attendance-modal .admin-button:focus-visible,
+#create-member-modal .admin-button:focus-visible { outline: 3px solid #111827; outline-offset: 2px; }
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-field .form-control:focus-visible,
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-field .form-select:focus-visible,
+#admin-record-modal .admin-field .form-control:focus-visible,
+#admin-record-modal .admin-field .form-select:focus-visible,
+#employee-attendance-modal .admin-field .form-control:focus-visible,
+#employee-attendance-modal .admin-field .form-select:focus-visible,
+#member-attendance-modal .admin-field .form-control:focus-visible,
+#member-attendance-modal .admin-field .form-select:focus-visible,
+#create-member-modal .admin-field .form-control:focus-visible,
+#create-member-modal .admin-field .form-select:focus-visible { outline: 2px solid #111827; outline-offset: 2px; }
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-field,
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-field select,
+#admin-main [data-admin-module-panel]:not([data-admin-module-panel="cashier"]) .admin-search input[type="search"],
+#admin-record-modal .admin-field,
+#admin-record-modal .admin-field select,
+#employee-attendance-modal .admin-field,
+#employee-attendance-modal .admin-field select,
+#member-attendance-modal .admin-field,
+#member-attendance-modal .admin-field select,
+#create-member-modal .admin-field,
+#create-member-modal .admin-field select { cursor: pointer; }
+.admin-field input:not([type="checkbox"]):not([type="radio"]),
+.admin-search input:not([type="checkbox"]):not([type="radio"]) { cursor: text; }
 .admin-button--quiet { border-color: #d7dde5; color: #263244; background: #fff; }
 .admin-button--quiet:hover { border-color: #aeb8c6; color: #111827; background: #f1f5f9; }
 .admin-button--danger { border-color: #dc3545; color: #b42332; background: #fff; }
