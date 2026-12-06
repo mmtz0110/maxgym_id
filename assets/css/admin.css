@@ -235,7 +235,7 @@ body[data-page="admin-dashboard"] {
 .admin-row-actions,
 .admin-filter-row,
 .admin-qr-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-.admin-button { min-height: 38px; border: 1px solid #f97316; border-radius: 6px; padding: 8px 12px; color: #fff; background: #f97316; font-size: 12px; font-weight: 700; }
+.admin-button { min-height: 44px; border: 1px solid #f97316; border-radius: 6px; padding: 8px 12px; color: #fff; background: #f97316; font-size: 12px; font-weight: 700; }
 .admin-button:hover { border-color: #ea580c; background: #ea580c; }
 .admin-button:disabled { cursor: not-allowed; opacity: .5; }
 .admin-button--quiet { border-color: #d7dde5; color: #263244; background: #fff; }
@@ -281,6 +281,7 @@ body[data-page="admin-dashboard"] {
 .admin-qr-note,
 .admin-report-note { margin-top: 14px !important; font-size: 12px; }
 .admin-stat-grid--compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.admin-stat-grid--operational { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .admin-stat-grid--compact article { min-height: 106px; padding: 16px; }
 .admin-stat-grid--compact strong { font-size: 22px; }
 .admin-print-receipt { display: none; }
@@ -351,6 +352,10 @@ body[data-page="admin-dashboard"] {
   .admin-account { margin-left: auto; }
 }
 
+@media (min-width: 768px) and (max-width: 1023px) {
+  .admin-stat-grid--operational { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 767px) {
   .admin-topbar {
     min-height: 68px;
@@ -370,7 +375,8 @@ body[data-page="admin-dashboard"] {
   .admin-section-heading { flex-direction: column; gap: 8px; }
   .admin-form-grid,
   .admin-cashier-layout,
-  .admin-stat-grid--compact { grid-template-columns: 1fr; }
+  .admin-stat-grid--compact,
+  .admin-stat-grid--operational { grid-template-columns: 1fr; }
   .admin-form-actions { align-items: stretch; }
   .admin-form-actions .admin-button { flex: 1; }
   .admin-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }

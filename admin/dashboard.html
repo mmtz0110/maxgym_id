@@ -23,7 +23,7 @@
         <span class="brand-name"><strong>MAXGYM</strong><small>ADMIN PANEL</small></span>
       </div>
       <nav class="admin-nav" aria-label="Module admin">
-        <button class="admin-nav-link is-active" type="button" data-admin-module="overview" data-module-label="Overview" aria-current="page"><i class="bi bi-grid-1x2"></i><span>Overview</span></button>
+        <button class="admin-nav-link is-active" type="button" data-admin-module="overview" data-module-label="Dashboard" aria-current="page"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="employee-attendance" data-module-label="Absensi Pegawai"><i class="bi bi-person-check"></i><span>Absensi Pegawai</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="member-attendance" data-module-label="Absensi Member"><i class="bi bi-clipboard2-check"></i><span>Absensi Member</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="employees" data-module-label="Data Pegawai"><i class="bi bi-person-badge"></i><span>Data Pegawai</span></button>
@@ -46,7 +46,7 @@
         <button class="admin-menu-button" type="button" data-admin-menu aria-expanded="false" aria-controls="admin-sidebar"><i class="bi bi-list"></i><span>Menu</span></button>
         <div>
           <p class="admin-kicker">MAXGYM OPERATIONS</p>
-          <h1 data-admin-module-title>Overview</h1>
+          <h1 data-admin-module-title>Dashboard</h1>
         </div>
         <div class="admin-account">
           <span class="admin-avatar" aria-hidden="true">A</span>
@@ -73,6 +73,32 @@
         <section class="admin-module" data-admin-module-panel="settings" hidden><div data-admin-content></div></section>
       </main>
     </section>
+  </div>
+
+  <div class="modal fade" id="employee-attendance-modal" tabindex="-1" aria-labelledby="employee-attendance-modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
+      <form id="employee-attendance-form">
+        <div class="modal-header"><h2 class="modal-title" id="employee-attendance-modal-title">Tambah Absen Pegawai</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+        <div class="modal-body"><input type="hidden" name="id">
+          <div class="admin-form-grid"><label class="admin-field"><span>Pegawai</span><select class="form-select" name="employeeId" data-employee-attendance-select required></select></label><label class="admin-field"><span>Status</span><select class="form-select" name="status" required><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div>
+          <p class="admin-notice" data-employee-attendance-timestamp>Waktu: dibuat otomatis saat disimpan</p>
+        </div>
+        <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit">Simpan absensi</button></div>
+      </form>
+    </div></div>
+  </div>
+
+  <div class="modal fade" id="member-attendance-modal" tabindex="-1" aria-labelledby="member-attendance-modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
+      <form id="member-attendance-form">
+        <div class="modal-header"><h2 class="modal-title" id="member-attendance-modal-title">Tambah Absen Member</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+        <div class="modal-body"><input type="hidden" name="id">
+          <div class="admin-form-grid"><label class="admin-field"><span>Member</span><select class="form-select" name="memberId" data-member-attendance-select required></select></label><label class="admin-field"><span>Status</span><select class="form-select" name="status" required><option>Hadir</option><option>Selesai</option></select></label></div>
+          <p class="admin-notice" data-member-attendance-timestamp>Waktu: dibuat otomatis saat disimpan</p>
+        </div>
+        <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit">Simpan absensi</button></div>
+      </form>
+    </div></div>
   </div>
 
   <div class="modal fade" id="create-member-modal" tabindex="-1" aria-labelledby="create-member-title" aria-hidden="true">

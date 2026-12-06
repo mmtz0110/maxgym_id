@@ -241,6 +241,7 @@
   }
 
   const ADMIN_STORAGE_KEYS = {
+    employeeAttendance: 'admin_employee_attendance',
     employees: 'admin_employees',
     memberAttendance: 'admin_member_attendance',
     products: 'admin_products',
@@ -263,6 +264,84 @@
 
   function writeAdminValue(storage, key, value) {
     storage.setItem(key, JSON.stringify(value));
+  }
+
+
+  function localTimestamp(now = new Date()) {
+    const date = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+    const dateValue = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    const timeValue = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    return { date: dateValue, time: timeValue };
+  }
+
+  function getDashboardCounts(storage = root.localStorage) {
+    if (!storage) return { petugas: 0, pegawai: 0, petugasAbsensi: 0, member: 0 };
+    const users = readAdminValue(storage, 'users', []);
+    const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
+    return {
+      petugas: users.filter((user) => user.role === 'super_admin' || user.role === 'kasir').length,
+      pegawai: employees.length,
+      petugasAbsensi: users.filter((user) => user.role === 'kasir').length,
+      member: users.filter((user) => user.role === 'member').length,
+    };
+  }
+
+  function saveEmployeeAttendance(data, storage = root.localStorage, now = new Date()) {
+    if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
+    if (!data?.employeeId) throw new Error('Pegawai harus dipilih.');
+    const attendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.employeeAttendance, []);
+    const existing = data.id ? attendance.find((row) => row.id === data.id) : null;
+    const stamp = localTimestamp(now);
+    const record = existing ? {
+      ...existing,
+      employeeId: data.employeeId,
+      status: data.status || existing.status,
+      date: existing.date,
+      time: existing.time,
+      checkOutTime: existing.checkOutTime ?? null,
+    } : {
+      id: data.id || `EAT-${Date.now()}`,
+      employeeId: data.employeeId,
+      date: stamp.date,
+      time: stamp.time,
+      checkOutTime: null,
+      status: data.status || 'Hadir',
+    };
+    const index = attendance.findIndex((row) => row.id === record.id);
+    if (index >= 0) attendance[index] = record;
+    else attendance.unshift(record);
+    writeAdminValue(storage, ADMIN_STORAGE_KEYS.employeeAttendance, attendance);
+    return record;
+  }
+
+  function saveMemberAttendance(data, storage = root.localStorage, now = new Date()) {
+    if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
+    if (!data?.memberId) throw new Error('Member harus dipilih.');
+    const attendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, []);
+    const existing = data.id ? attendance.find((row) => row.id === data.id) : null;
+    const stamp = localTimestamp(now);
+    const record = existing ? {
+      ...existing,
+      memberId: data.memberId,
+      name: data.name || existing.name,
+      status: data.status || existing.status,
+      date: existing.date,
+      time: existing.time,
+      checkOutTime: existing.checkOutTime ?? null,
+    } : {
+      id: data.id || `MAT-${Date.now()}`,
+      memberId: data.memberId,
+      name: data.name || 'Member',
+      date: stamp.date,
+      time: stamp.time,
+      checkOutTime: null,
+      status: data.status || 'Hadir',
+    };
+    const index = attendance.findIndex((row) => row.id === record.id);
+    if (index >= 0) attendance[index] = record;
+    else attendance.unshift(record);
+    writeAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, attendance);
+    return record;
   }
 
   function localDate(offset = 0) {
@@ -293,6 +372,7 @@
       employeeId: employee.id,
       date: localDate(-index),
       time: `${String(6 + index).padStart(2, '0')}:00`,
+      checkOutTime: null,
       status: index === 3 ? 'Izin' : 'Hadir',
     })));
     const attendanceRows = members.slice(0, 4).map((member, index) => ({
@@ -301,6 +381,7 @@
       name: member.nama_lengkap,
       date: localDate(-index),
       time: `${String(7 + index * 2).padStart(2, '0')}:15`,
+      checkOutTime: null,
       status: index === 3 ? 'Selesai' : 'Hadir',
     }));
     while (attendanceRows.length < 4) {
@@ -311,6 +392,7 @@
         name: `Data member demo ${index + 1}`,
         date: localDate(-index),
         time: `${String(7 + index * 2).padStart(2, '0')}:15`,
+      checkOutTime: null,
         status: 'Hadir',
       });
     }
@@ -587,29 +669,32 @@
   }
 
   function employeeAttendanceMarkup(data) {
-    const rows = data.attendance.map((row) => `<tr data-attendance-row data-date="${escapeHTML(row.date)}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(data.employees.find((employee) => employee.id === row.employeeId)?.name || 'Pegawai dihapus')}</td><td data-label="Jam">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran dan perbarui catatan demo.</p></div><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div>
-      <form class="admin-record-form" data-admin-form="employee-attendance"><input type="hidden" name="id"><div class="admin-form-grid">
-      <label class="admin-field"><span>Pegawai</span><select class="form-select" name="employeeId" required>${data.employees.map((employee) => `<option value="${escapeHTML(employee.id)}">${escapeHTML(employee.name)}</option>`).join('')}</select></label>
-      ${fieldMarkup(['date', 'Tanggal', 'date', null], localDate())}${fieldMarkup(['time', 'Jam', 'time', null], '08:00')}
-      ${fieldMarkup(['status', 'Status', 'select', ['Hadir', 'Izin', 'Sakit', 'Tidak hadir']], 'Hadir')}</div><div class="admin-form-actions"><button class="admin-button" type="submit">Simpan absensi</button><button class="admin-button admin-button--quiet" type="reset">Kosongkan</button></div></form>
-      <div class="admin-filter-row"><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Izin</option><option>Sakit</option><option>Tidak hadir</option></select></label></div>
-      <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Pegawai</th><th>Jam</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="5">Belum ada catatan absensi pegawai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    const rows = data.attendance.map((row) => {
+      const employee = data.employees.find((entry) => String(entry.id || entry.id_user) === String(row.employeeId));
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || '—')}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
+    }).join('');
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran pegawai. Waktu dibuat otomatis dan tidak dapat diubah.</p></div><div class="admin-section-actions"><button class="admin-button" type="button" data-action="open-employee-attendance" data-bs-toggle="modal" data-bs-target="#employee-attendance-modal">Tambah Absen</button><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div></div><div class="admin-filter-row"><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Pegawai</th><th>Jabatan</th><th>Jam masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="6">Belum ada catatan absensi pegawai.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
-  function memberAttendanceMarkup(rows) {
-    const tableRows = rows.map((row) => `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${row.name} ${row.memberId}`.toLowerCase())}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(row.name)}</td><td data-label="ID">${escapeHTML(row.memberId)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td></tr>`).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Riwayat contoh bersifat statis; pencarian dan filter tidak mengubah catatan.</p></div><span class="admin-count">${rows.length} catatan</span></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama atau ID member"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Member</th><th>ID Member</th><th>Jam masuk</th><th>Status</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="5">Belum ada contoh kehadiran member.</td></tr>'}</tbody></table></div></article>`;
+
+  function memberAttendanceMarkup(storage, rows) {
+    const users = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member');
+    const tableRows = rows.map((row) => `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${row.name} ${row.memberId}`.toLowerCase())}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(row.name)}</td><td data-label="ID Member">${escapeHTML(row.memberId)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`).join('');
+    const lookupOptions = users.map((user) => `<option value="${escapeHTML(user.id_user)}" data-name="${escapeHTML(user.nama_lengkap)}" data-phone="${escapeHTML(user.no_telepon || '')}">${escapeHTML(user.nama_lengkap)} · ${escapeHTML(user.id_user)} · ${escapeHTML(user.no_telepon || 'Tanpa telepon')}</option>`).join('');
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Catatan kehadiran manual disimpan lokal. Waktu tidak dapat diedit.</p></div><button class="admin-button" type="button" data-action="open-member-attendance" data-bs-toggle="modal" data-bs-target="#member-attendance-modal">Tambah Absen</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Member</th><th>ID Member</th><th>Jam masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="6">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div></article><template data-member-options>${lookupOptions}</template>`;
   }
+
 
   function overviewMarkup(storage, data) {
-    const users = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member');
+    const users = readAdminValue(storage, 'users', []);
     const transactions = [...readAdminValue(storage, 'transaksi', []), ...data.transactions];
     const todayTransactions = transactions.filter((item) => (item.date || item.tgl_transaksi || '').slice(0, 10) === localDate());
     const revenue = transactions.filter((item) => item.status === 'disetujui' || item.status === 'Selesai').reduce((sum, item) => sum + Number(item.total ?? item.total_bayar ?? 0), 0);
-    const pending = users.filter((user) => user.status_akun === 'menunggu').length;
-    return `<div class="admin-stat-grid"><article><span>Total Member</span><strong>${users.length}</strong><small>Semua status akun</small></article><article><span>Transaksi Hari Ini</span><strong>${todayTransactions.length}</strong><small>Data antrean layanan dan kasir</small></article><article><span>Pendapatan Tercatat</span><strong>${formatMoney(revenue)}</strong><small>Transaksi yang sudah disetujui</small></article></div><article class="admin-surface"><div class="admin-section-heading"><div><h2>Ringkasan Operasional</h2><p>Gunakan pintasan untuk membuka pekerjaan yang perlu ditangani.</p></div><span class="admin-count">${pending} pendaftaran menunggu</span></div><div class="admin-shortcuts">${[['members', 'Validasi member'], ['transactions', 'Periksa transaksi'], ['cashier', 'Buka kasir'], ['employee-attendance', 'Catat absensi']].map(([id, label]) => `<button class="admin-shortcut" type="button" data-go-module="${id}">${label}</button>`).join('')}</div><div class="admin-overview-meta"><span>${data.employees.length} pegawai demo</span><span>${data.products.length} produk pada katalog</span><span>${data.expenses.length} catatan pengeluaran</span></div></article>`;
+    const pending = users.filter((user) => user.role === 'member' && user.status_akun === 'menunggu').length;
+    const counts = getDashboardCounts(storage);
+    return `<div class="admin-stat-grid"><article><span>Total Member</span><strong>${users.filter((user) => user.role === 'member').length}</strong><small>Semua status akun</small></article><article><span>Transaksi Hari Ini</span><strong>${todayTransactions.length}</strong><small>Data antrean layanan dan kasir</small></article><article><span>Pendapatan Tercatat</span><strong>${formatMoney(revenue)}</strong><small>Transaksi yang sudah disetujui</small></article></div><article class="admin-surface"><div class="admin-section-heading"><div><h2>Ringkasan Operasional</h2><p>Gunakan pintasan untuk membuka pekerjaan yang perlu ditangani.</p></div><span class="admin-count">${pending} pendaftaran menunggu</span></div><div class="admin-stat-grid admin-stat-grid--operational"><article><span>Petugas</span><strong>${counts.petugas}</strong><small>Super admin dan kasir</small></article><article><span>Pegawai</span><strong>${counts.pegawai}</strong><small>Data pegawai tercatat</small></article><article><span>Petugas Absensi</span><strong>${counts.petugasAbsensi}</strong><small>Pengguna berperan kasir</small></article><article><span>Member</span><strong>${counts.member}</strong><small>Akun dengan peran member</small></article></div><div class="admin-shortcuts">${[['members', 'Validasi member'], ['transactions', 'Periksa transaksi'], ['cashier', 'Buka kasir'], ['employee-attendance', 'Catat absensi']].map(([id, label]) => `<button class="admin-shortcut" type="button" data-go-module="${id}">${label}</button>`).join('')}</div><div class="admin-overview-meta"><span>${data.employees.length} pegawai demo</span><span>${data.products.length} produk pada katalog</span><span>${data.expenses.length} catatan pengeluaran</span></div></article>`;
   }
+
 
   function cashierMarkup(storage, data) {
     const available = data.products.filter((product) => product.status === 'Aktif' && Number(product.stock) > 0);
@@ -674,7 +759,7 @@
       employees: data.employees,
       attendance: data.employeeAttendance,
     });
-    else if (moduleId === 'member-attendance') html = memberAttendanceMarkup(data.memberAttendance);
+    else if (moduleId === 'member-attendance') html = memberAttendanceMarkup(storage, data.memberAttendance);
     else if (RECORD_MODULES[moduleId]) html = recordModuleMarkup(moduleId, storage);
     else if (moduleId === 'cashier') html = cashierMarkup(storage, data);
     else if (moduleId === 'transactions') html = transactionsMarkup(storage, data);
@@ -746,6 +831,53 @@
         }
       });
     }
+    const doc = options.document || root.document;
+    const employeeSelect = doc.querySelector('[data-employee-attendance-select]');
+    if (employeeSelect) {
+      const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
+      employeeSelect.innerHTML = employees.map((employee) => `<option value="${escapeHTML(employee.id || employee.id_user)}">${escapeHTML(employee.name || employee.nama_lengkap)} · ${escapeHTML(employee.title || employee.jabatan || 'Jabatan belum dicatat')}</option>`).join('');
+    }
+    const memberSelect = doc.querySelector('[data-member-attendance-select]');
+    if (memberSelect) {
+      const members = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member');
+      memberSelect.innerHTML = members.map((member) => `<option value="${escapeHTML(member.id_user)}">${escapeHTML(member.nama_lengkap)} · ${escapeHTML(member.id_user)} · ${escapeHTML(member.no_telepon || 'Tanpa telepon')}</option>`).join('');
+    }
+    const employeeForm = doc.querySelector('#employee-attendance-form');
+    if (employeeForm && employeeForm.dataset.adminBound !== 'true') {
+      employeeForm.dataset.adminBound = 'true';
+      employeeForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'employee-attendance')) return;
+        const values = valuesFromForm(employeeForm);
+        try {
+          saveEmployeeAttendance(values, storage);
+          employeeForm.reset();
+          employeeForm.elements.namedItem('id').value = '';
+          doc.querySelector('#employee-attendance-modal-title').textContent = 'Tambah Absen Pegawai';
+          renderActive('employee-attendance');
+          doc.querySelector('#employee-attendance-modal [data-bs-dismiss="modal"]')?.click();
+        } catch (error) { setNotice(doc.querySelector('#employee-attendance-modal'), error.message); }
+      });
+    }
+    const memberForm = doc.querySelector('#member-attendance-form');
+    if (memberForm && memberForm.dataset.adminBound !== 'true') {
+      memberForm.dataset.adminBound = 'true';
+      memberForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'member-attendance')) return;
+        const values = valuesFromForm(memberForm);
+        const member = readAdminValue(storage, 'users', []).find((user) => user.id_user === values.memberId);
+        try {
+          saveMemberAttendance({ id: values.id, memberId: values.memberId, name: member?.nama_lengkap || values.memberName, status: values.status || 'Hadir' }, storage);
+          memberForm.reset();
+          memberForm.elements.namedItem('id').value = '';
+          doc.querySelector('#member-attendance-modal-title').textContent = 'Tambah Absen Member';
+          renderActive('member-attendance');
+          doc.querySelector('#member-attendance-modal [data-bs-dismiss="modal"]')?.click();
+        } catch (error) { setNotice(doc.querySelector('#member-attendance-modal'), error.message); }
+      });
+    }
+
     const renderActive = (moduleId) => renderAdminModule(moduleId, { storage, document: options.document || root.document });
 
     main.addEventListener('input', (event) => {
@@ -772,12 +904,7 @@
         return;
       }
       if (moduleId === 'employee-attendance') {
-        const rows = readAdminValue(storage, 'admin_employee_attendance', []);
-        const record = { id: values.id || `EAT-${Date.now()}`, employeeId: values.employeeId, date: values.date, time: values.time, status: values.status };
-        const index = rows.findIndex((row) => row.id === record.id);
-        if (index >= 0) rows[index] = record;
-        else rows.unshift(record);
-        persistAdminAttendance(storage, rows);
+        saveEmployeeAttendance({ id: values.id, employeeId: values.employeeId, status: values.status }, storage);
         renderActive(moduleId);
         return;
       }
@@ -837,6 +964,43 @@
           saveRecords(storage, config, records.filter((item) => item[idKey] !== id));
           renderActive(target.dataset.module);
         }
+      } else if (action === 'open-employee-attendance') {
+        const form = (options.document || root.document).querySelector('#employee-attendance-form');
+        if (form) {
+          form.reset();
+          form.elements.namedItem('id').value = '';
+          (options.document || root.document).querySelector('#employee-attendance-modal-title').textContent = 'Tambah Absen Pegawai';
+          const timestamp = (options.document || root.document).querySelector('[data-employee-attendance-timestamp]');
+          if (timestamp) timestamp.textContent = 'Waktu: dibuat otomatis saat disimpan';
+        }
+      } else if (action === 'open-member-attendance') {
+        const form = (options.document || root.document).querySelector('#member-attendance-form');
+        if (form) {
+          form.reset();
+          form.elements.namedItem('id').value = '';
+          (options.document || root.document).querySelector('#member-attendance-modal-title').textContent = 'Tambah Absen Member';
+          const timestamp = (options.document || root.document).querySelector('[data-member-attendance-timestamp]');
+          if (timestamp) timestamp.textContent = 'Waktu: dibuat otomatis saat disimpan';
+        }
+      } else if (action === 'edit-member-attendance' || action === 'delete-member-attendance') {
+        const attendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, []);
+        const record = attendance.find((row) => row.id === id);
+        if (!record) return;
+        if (action === 'delete-member-attendance') {
+          writeAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, attendance.filter((row) => row.id !== id));
+          renderActive('member-attendance');
+        } else {
+          const form = (options.document || root.document).querySelector('#member-attendance-form');
+          if (form) {
+            form.elements.namedItem('id').value = record.id;
+            form.elements.namedItem('memberId').value = record.memberId;
+            form.elements.namedItem('status').value = record.status;
+            (options.document || root.document).querySelector('#member-attendance-modal-title').textContent = 'Ubah Absen Member';
+            const timestamp = (options.document || root.document).querySelector('[data-member-attendance-timestamp]');
+            if (timestamp) timestamp.textContent = `Waktu asli: ${record.date} ${record.time}`;
+            root.bootstrap?.Modal?.getOrCreateInstance?.((options.document || root.document).querySelector('#member-attendance-modal'))?.show?.();
+          }
+        }
       } else if (action === 'edit-attendance' || action === 'delete-attendance') {
         const attendance = readAdminValue(storage, 'admin_employee_attendance', []);
         const record = attendance.find((row) => row.id === id);
@@ -845,9 +1009,16 @@
           persistAdminAttendance(storage, attendance.filter((row) => row.id !== id));
           renderActive('employee-attendance');
         } else {
-          const form = currentContainer.querySelector('[data-admin-form="employee-attendance"]');
-          ['id', 'employeeId', 'date', 'time', 'status'].forEach((key) => { if (form.elements.namedItem(key)) form.elements.namedItem(key).value = record[key]; });
-          form.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+          const form = (options.document || root.document).querySelector('#employee-attendance-form');
+          if (form) {
+            form.elements.namedItem('id').value = record.id;
+            form.elements.namedItem('employeeId').value = record.employeeId;
+            form.elements.namedItem('status').value = record.status;
+            (options.document || root.document).querySelector('#employee-attendance-modal-title').textContent = 'Ubah Absen Pegawai';
+            const timestamp = (options.document || root.document).querySelector('[data-employee-attendance-timestamp]');
+            if (timestamp) timestamp.textContent = `Waktu asli: ${record.date} ${record.time}`;
+            root.bootstrap?.Modal?.getOrCreateInstance?.((options.document || root.document).querySelector('#employee-attendance-modal'))?.show?.();
+          }
         }
       } else if (action === 'approve-registration' || action === 'reject-registration') {
         const method = action === 'approve-registration' ? app?.approveRegistration : app?.rejectRegistration;
@@ -1003,6 +1174,9 @@
     normalizeAdminRole,
     getAdminModules,
     canAccessAdminModule,
+    getDashboardCounts,
+    saveEmployeeAttendance,
+    saveMemberAttendance,
   };
   root.MaxGymAdmin = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -18,6 +18,9 @@ const {
   normalizeAdminRole,
   getAdminModules,
   canAccessAdminModule,
+  getDashboardCounts,
+  saveEmployeeAttendance,
+  saveMemberAttendance,
 } = require('../assets/js/admin.js');
 
 function createStorage() {
@@ -50,6 +53,73 @@ function createAdminHarness(storage, documentOptions = {}) {
   require('../assets/js/admin.js').initAdminShell({ document, storage, app });
   return { listeners, main, document };
 }
+
+test('dashboard keeps existing summary and adds the four operational counts', () => {
+  const storage = createStorage();
+  storage.setItem('users', JSON.stringify([
+    { id_user: 'USR-SA', role: 'super_admin' },
+    { id_user: 'USR-CASH', role: 'kasir' },
+    { id_user: 'USR-M1', role: 'member' },
+    { id_user: 'USR-M2', role: 'member' },
+  ]));
+  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-1' }, { id: 'EMP-2' }]));
+
+  assert.deepEqual(getDashboardCounts(storage), {
+    petugas: 2,
+    pegawai: 2,
+    petugasAbsensi: 1,
+    member: 2,
+  });
+
+  const html = renderAdminModule('overview', { storage });
+  assert.match(html, /Total Member/);
+  assert.match(html, /Transaksi Hari Ini/);
+  assert.match(html, /Pendapatan Tercatat/);
+  assert.match(html, /Ringkasan Operasional/);
+  assert.match(html, /<span>Petugas<\/span>/);
+  assert.match(html, /<span>Pegawai<\/span>/);
+  assert.match(html, /<span>Petugas Absensi<\/span>/);
+  assert.match(html, /<span>Member<\/span>/);
+});
+
+test('employee attendance captures immutable timestamp and job title', () => {
+  const storage = createStorage();
+  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-1', name: 'Andi', title: 'Pelatih' }]));
+
+  const now = new Date(2026, 11, 6, 8, 27);
+  const created = saveEmployeeAttendance({ employeeId: 'EMP-1', status: 'Hadir' }, storage, now);
+  assert.equal(created.date, '2026-12-06');
+  assert.equal(created.time, '08:27');
+  assert.equal(created.checkOutTime, null);
+
+  const edited = saveEmployeeAttendance({ id: created.id, employeeId: 'EMP-1', status: 'Izin' }, storage, new Date(2026, 11, 7, 9, 55));
+  assert.equal(edited.date, '2026-12-06');
+  assert.equal(edited.time, '08:27');
+  assert.equal(edited.status, 'Izin');
+
+  const html = renderAdminModule('employee-attendance', { storage });
+  assert.match(html, /Pelatih/);
+  assert.match(html, /Tambah Absen/);
+});
+
+test('manual member attendance captures immutable timestamp', () => {
+  const storage = createStorage();
+  const now = new Date(2026, 11, 6, 18, 42);
+  const created = saveMemberAttendance({ memberId: 'USR-M1', name: 'Budi', status: 'Hadir' }, storage, now);
+
+  assert.equal(created.date, '2026-12-06');
+  assert.equal(created.time, '18:42');
+  assert.equal(created.checkOutTime, null);
+
+  const edited = saveMemberAttendance({ id: created.id, memberId: 'USR-M1', name: 'Budi', status: 'Selesai' }, storage, new Date(2026, 11, 8, 20, 0));
+  assert.equal(edited.date, '2026-12-06');
+  assert.equal(edited.time, '18:42');
+  assert.equal(edited.status, 'Selesai');
+
+  const html = renderAdminModule('member-attendance', { storage });
+  assert.match(html, /Tambah Absen/);
+  assert.match(html, /Cari member/i);
+});
 
 test('admin login dispatch rejects member credentials', () => {
   assert.equal(resolveAdminDestination({ role: 'member' }), null);
@@ -362,14 +432,14 @@ test('print CSS hides app chrome and exposes only the receipt', () => {
   assert.match(css, /\.admin-print-receipt,\s*\.admin-print-receipt \* \{[^}]*visibility:\s*visible/);
 });
 
-test('member attendance view remains static and searchable only', () => {
+test('member attendance view remains searchable and has table actions', () => {
   const storage = createStorage();
   const data = buildDummyAdminData(storage);
   const snapshot = JSON.stringify(data.memberAttendance);
   const html = renderAdminModule('member-attendance', { storage });
 
   assert.match(html, /data-member-attendance-search/);
-  assert.doesNotMatch(html, /data-action="(?:edit|delete)-attendance"/);
+  assert.match(html, /data-action="edit-member-attendance"/);
   assert.equal(storage.getItem('admin_member_attendance'), snapshot);
 });
 
