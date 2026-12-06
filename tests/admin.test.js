@@ -153,6 +153,12 @@ test('kasir cannot activate restricted modules by direct selection', () => {
   assert.equal(location.hash, 'module=dashboard');
 });
 
+test('switchAdminModule denies direct selection without a role', () => {
+  const location = { hash: '' };
+  assert.equal(switchAdminModule('employees', { location }), false);
+  assert.equal(location.hash, '');
+});
+
 test('switchAdminModule rejects unknown modules', () => {
   assert.equal(isValidAdminModule('unknown'), false);
 });

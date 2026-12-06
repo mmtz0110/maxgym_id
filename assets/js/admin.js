@@ -85,7 +85,8 @@
   function switchAdminModule(moduleId, options = {}) {
     if (!isValidAdminModule(moduleId)) return false;
     const canonicalModule = moduleId === 'overview' ? 'dashboard' : moduleId;
-    if (options.role && !canAccessAdminModule(options.role, canonicalModule)) return false;
+    const role = normalizeAdminRole(options.role);
+    if (!role || !canAccessAdminModule(role, canonicalModule)) return false;
 
     const doc = options.document || root.document;
     if (doc) {

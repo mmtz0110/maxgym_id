@@ -54,6 +54,23 @@ test('migrates demo roles idempotently', () => {
   assert.equal(normalizeAdminRole('member'), null);
 });
 
+test('getSession refreshes migrated cashier role for a legacy admin session', () => {
+  const storage = createStorage();
+  initializeStore(storage);
+  storage.setItem('session', JSON.stringify({
+    id_user: 'USR-005',
+    role: 'admin',
+    nama_lengkap: 'Kasir MaxGym',
+  }));
+
+  const session = getSession(storage);
+
+  assert.equal(session.role, 'kasir');
+  assert.equal(JSON.parse(storage.getItem('session')).role, 'kasir');
+  assert.equal(canAccessAdminModule(session.role, 'employees'), false);
+  assert.equal(canAccessAdminModule(session.role, 'dashboard'), true);
+});
+
 test('admin route guard allows admins and rejects guests or members', () => {
   assert.equal(guardAdminRoute(null), 'index.html');
   assert.equal(guardAdminRoute({ role: 'member' }), 'index.html');

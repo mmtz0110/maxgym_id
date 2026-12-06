@@ -185,7 +185,18 @@
   }
 
   function getSession(storage = root.localStorage) {
-    return JSON.parse(storage?.getItem('session') || 'null');
+    const session = JSON.parse(storage?.getItem('session') || 'null');
+    if (!session) return null;
+
+    const demoUser = DEMO_DATA.users.find((user) =>
+      user.id_user === session.id_user
+      || (session.email && user.email.toLowerCase() === String(session.email).toLowerCase())
+    );
+    if (demoUser && session.role !== demoUser.role) {
+      session.role = demoUser.role;
+      storage?.setItem('session', JSON.stringify(session));
+    }
+    return session;
   }
 
   function guardRoute(page, storage = root.localStorage) {
