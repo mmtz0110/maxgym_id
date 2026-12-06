@@ -119,3 +119,71 @@ Passing tests:
 ## Report path
 
 `.superpowers/sdd/2026-12-06-admin-operations-refinement/task-6-report.md`
+
+## Round 1 Fix Report
+
+### Status and commit
+
+Completed the three requested review fixes in `074b1d09f618465884da776fb91bc4c9da641ec4` (`Fix Task 6 access and footer gaps`). The implementation commit includes only Task 6 files/pages and tests; this report update is committed separately.
+
+### Changes
+
+- QR category UI now shows all three categories to Kasir and Super Admin, matching the approved role matrix. QR record listing, generation, archive download, legacy employee QR refresh, and delegated QR edit/actions enforce the `qr` module role guard. Exported QR calls derive authorization from the stored session; missing or unauthorized roles are denied. Kasir actions can manage Penjaga; no category partition was added.
+- ZIP and DOC object URLs are now revoked after a 1-second delay instead of immediately after the download click.
+- Added `data-gym-footer` hooks to `index.html`, `dashboard.html`, `layanan.html`, `riwayat.html`, `profil.html`, `admin/index.html`, and `admin/dashboard.html`. `renderGymFooters` now targets only those explicit hooks. The existing user-facing `layanan.html` footer text and all page contents outside the hooks remain unchanged.
+- Added regressions for Kasir Penjaga access and denied no-role/member calls, the delegated action guard, deferred ZIP/DOC revocation, and explicit footer hooks.
+
+### Exact validation commands and outputs
+
+Focused round-1 regression command:
+
+```text
+node --test --test-name-pattern='QR identity persists|QR download archive|Kasir can manage Penjaga|gym settings appear|DOC report download defers' tests/admin.test.js
+```
+
+Exact TAP summary:
+
+```text
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+```
+
+Requested full test command:
+
+```text
+node --test tests/admin.test.js tests/app.test.js tests/tarif.test.js
+```
+
+Exact TAP summary:
+
+```text
+ℹ tests 75
+ℹ suites 0
+ℹ pass 75
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+```
+
+Syntax commands, each completed with exit code 0 and no output:
+
+```text
+node --check assets/js/admin.js
+node --check assets/js/app.js
+node --check tests/admin.test.js
+```
+
+`git diff --check` completed with exit code 0 and no output. A content comparison verified each of the seven footer page edits was hook-only; it confirmed the original `layanan.html` body and trailing footer text are unchanged.
+
+## Updated commits
+
+- `ab285e9142e960afb5df789bd8aae7cab67f444f` — original Task 6 implementation and tests.
+- `55bedcbf1321bc7debfcd9fc971fb3cce8be847f` — original implementation report.
+- `074b1d09f618465884da776fb91bc4c9da641ec4` — round-1 review fixes, explicit page hooks, and regression tests.
+- The current report append is committed separately.
