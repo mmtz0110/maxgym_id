@@ -1,74 +1,80 @@
 # MaxGym Mobile
 
-Prototype web responsif untuk pendaftaran dan pengelolaan keanggotaan Gym, layanan Personal Trainer, dan operasional front office Max Gym Performance.
+Aplikasi web responsif untuk pengelolaan keanggotaan Max Gym Performance. Aplikasi menggunakan Supabase Auth dan database Supabase untuk data operasional, dengan API serverless Vercel untuk tindakan administratif yang membutuhkan hak akses khusus.
 
-> [!WARNING]
-> **Status: demo, belum rilis penuh.** Aplikasi ini berjalan tanpa backend. Data disimpan di `localStorage` browser, bukan database bersama. Jangan gunakan untuk operasional nyata atau data pribadi. Login dan pembayaran demo bukan mekanisme produksi.
+> [!IMPORTANT]
+> Aplikasi sudah terhubung ke backend untuk autentikasi dan pencatatan transaksi operasional, tetapi **belum terhubung ke payment gateway**. Pembayaran transfer masih diverifikasi petugas, dan bukti transfer belum diunggah atau disimpan sebagai file: aplikasi hanya mencatat nama file yang dipilih. Jangan menganggap transaksi berstatus disetujui sebagai konfirmasi pembayaran otomatis dari bank atau penyedia pembayaran.
 
-## Alur aplikasi
+## Fitur
 
-- Member masuk melalui halaman publik `/` (`index.html`). Akun member dibuat oleh Kasir melalui panel `/admin/`; tidak ada pendaftaran akun mandiri publik. Akun yang dibuat Kasir aktif dan dapat langsung login, tetapi tidak mendapat catatan keanggotaan Gym secara otomatis.
-- Super Admin dan Kasir masuk terpisah melalui `/admin/`. Hak akses modul mengikuti peran: `super_admin` dapat mengelola seluruh modul, sedangkan `kasir` mengakses operasional front office.
-- Tarif dan informasi layanan yang ditampilkan ke publik mengikuti sumber tarif yang sudah ada di `layanan.html`. Task dokumentasi ini tidak mengubah harga atau formula bisnis.
-- Member dapat melihat status Gym/PT, menghitung biaya layanan sebelum checkout, melihat transaksi, mengelola profil, dan keluar dari akun.
+**Member**
 
-## Panel admin dan kasir
+- Login dengan Supabase Auth dan melihat profil serta status keanggotaan Gym dan Personal Trainer.
+- Membeli atau memperpanjang layanan Gym dan Personal Trainer, dengan tarif dihitung oleh operasi database.
+- Melihat status dan riwayat transaksi, memperbarui profil, mengganti password, dan keluar dari akun.
 
-Panel memakai layout responsif selebar layar. Form tambah/ubah data dibuka sebagai modal; tindakan hapus dan simpan tetap memerlukan aksi pengguna.
+**Admin dan operasional**
 
-- **Akun dan member:** Kasir dapat membuat akun member dengan status akun aktif sehingga member dapat login. Pembuatan akun tidak membuat membership Gym atau memberi masa aktif otomatis.
-- **Operasional dan data:** absensi pegawai/member, pengelolaan pegawai, member, produk, transaksi kasir, pengeluaran, payroll, dan data staf tersedia sesuai batas peran.
-- **Pemindai absensi:** input scanner USB, kamera (pilih perangkat lalu mulai/hentikan), atau unggah gambar QR. Hasil pemindaian hanya mencocokkan identitas; staf harus memeriksa nama/kategori lalu menekan **Absen Masuk** atau **Absen Pulang**. Waktu absensi dicatat saat aksi disimpan. Kamera dan unggah gambar bergantung pada pustaka QR dari CDN dan izin/dukungan browser.
-- **QR:** terdapat kategori stabil **Penjaga**, **Pegawai**, dan **Member**. Payload mengacu pada identitas kategori dan ID record, misalnya `MAXGYM:member:USR-...`. QR tersimpan di browser; tersedia generate ulang dan unduhan arsip ZIP per kategori (gambar PNG dan payload teks).
-- **Laporan:** sembilan opsi: Absen Pegawai, Absen Member, Absen Member PT, Data Pegawai, Data Member, Transaksi, Keuangan, Keseluruhan, dan Pencairan - Laporan Akhir. Laporan berbasis tanggal menyediakan keluaran **PDF / Cetak** lewat dialog cetak browser dan **DOC** untuk diunduh. Ringkasan laporan juga dapat diunduh sebagai CSV. Baris pencairan akhir dapat ditambahkan manual.
-- **Pengaturan Gym:** nama, alamat, telepon, email, dan jam operasional dapat disunting; informasi yang tersimpan digunakan pada footer halaman member dan admin.
-- Struk transaksi memakai dialog Print bawaan browser; hasilnya bergantung pada browser, printer, dan pengaturan cetak.
+- Mengelola member dan petugas dengan peran `kasir` dan `super_admin`.
+- Meninjau transaksi member dan memproses transaksi di kasir.
+- Mengelola pegawai, absensi, produk dan penjualan, pengeluaran, payroll, pengaturan gym, QR, dan laporan.
 
-## Tarif dan aturan layanan
+Data akun dan operasional pada alur aplikasi tersimpan di Supabase, bukan di penyimpanan demo `localStorage`. Transaksi layanan dibuat dan diberi harga oleh fungsi database; transaksi transfer menunggu pemeriksaan petugas sebelum layanan atau keanggotaan diperbarui.
 
-Tarif pada prototipe tidak diubah: Gym reguler Rp200.000 per bulan; biaya admin daftar baru Rp50.000 (gratis untuk daftar baru 3 bulan); biaya daftar ulang setelah lebih dari 3 bulan expired Rp250.000 termasuk bulan pertama. Extend yang terlambat lebih dari 1 sampai dengan 3 bulan dikenai Rp25.000 sekali per transaksi. PT bulanan Rp800.000 per bulan, paket 3 bulan Rp2.400.000, dan paket 4 bulan Rp3.000.000 setelah diskon Rp200.000. Paket PT 3/4 bulan memberi bonus Gym 1 bulan setelah transaksi disetujui. Member harus memiliki Gym aktif untuk mengambil PT.
+Tarif yang diterapkan mencakup Gym Rp200.000 per bulan, biaya pendaftaran Rp50.000 (gratis untuk pendaftaran 3 bulan), biaya perpanjangan Rp25.000 sesuai masa keterlambatan, daftar ulang Rp250.000, dan Personal Trainer Rp800.000 per bulan. Paket PT 4 bulan mendapat diskon Rp200.000; bonus masa Gym mengikuti aturan paket yang diterapkan database.
 
-## Tampilan
+## Teknologi
 
-- Ponsel: layout memenuhi lebar layar dengan navigasi bawah.
-- Tablet mulai 768px: konten disusun dalam dua kolom.
-- Desktop mulai 1024px: workspace memenuhi lebar layar tanpa celah samping dan dengan navigasi samping.
+- HTML, CSS, JavaScript, Bootstrap 5
+- Supabase Auth dan PostgreSQL
+- Supabase JavaScript client
+- Vercel Functions pada direktori `api/`
+- Node.js built-in test runner
 
-## Menjalankan demo
+## Konfigurasi dan deployment
 
-Perlu Python 3 untuk menjalankan server statis. Dari folder project, jalankan:
+1. Buat proyek Supabase dan siapkan tabel, kebijakan akses database, serta fungsi/RPC bisnis yang digunakan aplikasi, termasuk pembuatan transaksi, persetujuan transaksi, absensi, kasir, dan manajemen petugas.
+2. Atur URL dan publishable key Supabase di `assets/js/supabase-config.js`. Publishable key memang digunakan oleh browser; jangan masukkan secret key ke berkas frontend.
+3. Tambahkan environment variables berikut pada Vercel untuk API server:
 
-```bash
-python3 -m http.server 8000
-```
+   | Variable | Kegunaan |
+   | --- | --- |
+   | `SUPABASE_URL` | URL proyek Supabase |
+   | `SUPABASE_PUBLISHABLE_KEY` | Kunci publishable Supabase |
+   | `SUPABASE_SECRET_KEY` | Kunci rahasia server untuk operasi administratif |
+   | `RESEND_API_KEY` | Kunci API Resend untuk mengirim struk pesanan tamu |
+   | `RECEIPT_EMAIL_FROM` | Alamat pengirim terverifikasi untuk email struk |
 
-Buka [halaman login member](http://localhost:8000/) atau [login Super Admin/Kasir](http://localhost:8000/admin/). Gunakan origin dan browser yang sama untuk semua halaman karena state demo dibaca dari `localStorage`.
+   Simpan `SUPABASE_SECRET_KEY` dan `RESEND_API_KEY` sebagai secret environment variables di Vercel; jangan publikasikan nilainya atau masukkan ke konfigurasi browser. Pastikan domain/alamat pada `RECEIPT_EMAIL_FROM` telah diverifikasi di Resend.
+4. Sebelum menerima pembayaran QRIS, ganti `assets/images/3dgym-payment-qr-placeholder.svg` di `produk.html` dengan gambar QRIS merchant resmi 3DGYM dan perbarui teks alternatif/catatan placeholder sesuai. Kasir tetap harus memeriksa pembayaran pada catatan merchant sebelum menyetujui pesanan.
+5. Deploy repositori ke Vercel. Endpoint server tersedia di `/api/create-member`, `/api/manage-member`, `/api/manage-staff`, dan `/api/send-product-receipt`. Struk email pesanan tamu dikirim ke alamat yang tersimpan pada pesanan setelah kasir menyetujuinya; kegagalan email tidak membatalkan persetujuan penjualan. Untuk menjalankan aplikasi dan API routes secara lokal, gunakan `npx vercel dev` setelah environment variables tersedia. Siapkan akun awal `super_admin` melalui proses provisioning yang aman sebelum memberikan akses operasional.
 
-## Akun demo
+**Catatan setup:** repository saat ini belum menyertakan migration SQL atau skrip provisioning database. Tabel dan RPC yang dibutuhkan harus tersedia di proyek Supabase sebelum seluruh fitur backend dapat berjalan. Pastikan kebijakan database membatasi akses sesuai identitas dan peran pengguna.
 
-| Peran | Email | Password | Skenario |
-| --- | --- | --- | --- |
-| Member aktif | `rizky@maxgym.id` | `rizky123` | Gym aktif dan akses PT |
-| Member expired 1–3 bulan | `nadia@maxgym.id` | `nadia123` | Uji biaya extend Rp25.000 |
-| Member expired lebih dari 3 bulan | `budi@maxgym.id` | `budi123` | Uji daftar ulang Rp250.000 |
-| Super Admin (`super_admin`) | `admin@maxgym.id` | `admin123` | Akses panel `/admin/` |
-| Kasir (`kasir`) | `kasir@maxgym.id` | `kasir123` | Operasional panel `/admin/` dan pembuatan akun member |
+## Bukti dan pemrosesan pembayaran
 
-## Batas demo
+- Metode yang tersedia di checkout adalah transfer bank dan tunai di kasir.
+- Transaksi layanan disimpan di database dan dapat menunggu validasi, disetujui, atau ditolak oleh petugas sesuai alur aplikasi.
+- Pesanan produk tamu dapat dibayar tunai atau QRIS; kasir memverifikasi QRIS secara manual. Struk email dikirim setelah pesanan disetujui, menggunakan alamat email dan rincian produk yang tersimpan di database.
+- Untuk transfer, aplikasi hanya menyimpan nama file bukti pada catatan transaksi. Berkas gambar/PDF tidak dikirim ke Supabase Storage maupun backend.
+- Tidak ada integrasi Midtrans, Xendit, Stripe, atau payment gateway lain; aplikasi tidak menagih atau memverifikasi uang secara otomatis.
 
-- Akun, session, transaksi, keanggotaan, data panel, pengaturan, dan QR disimpan di `localStorage` perangkat/browser. Data tidak tersinkron antarperangkat atau antarprofil browser; menghapus data situs dapat mereset state demo.
-- Password demo disimpan sebagai teks biasa di browser. Role guard dan akun demo bukan autentikasi aman dan tidak melindungi data dari pengguna browser.
-- Bukti pembayaran hanya mencatat nama file; file tidak dikirim atau disimpan ke server.
-- Tombol pembayaran hanya membuat transaksi demo. Tidak ada uang yang diproses.
-- QR, kamera, arsip, dan beberapa keluaran laporan menggunakan pustaka browser/CDN; ketersediaan jaringan, izin kamera, dan dukungan browser dapat memengaruhi hasil.
-- Data contoh dan informasi promo bukan data operasional MaxGym.
+## Struktur proyek
+
+| Path | Keterangan |
+| --- | --- |
+| `index.html`, `dashboard.html`, `layanan.html`, `riwayat.html`, `profil.html` | Halaman member |
+| `admin/` | Halaman dashboard dan login admin |
+| `assets/js/` dan `assets/css/` | Logika frontend, akses Supabase, tarif, dan tampilan |
+| `api/` | Vercel Functions dan pemeriksaan autentikasi/otorisasi server |
+| `tests/` | Pengujian unit dan integrasi logika aplikasi |
 
 ## Pengujian
 
-Tes aturan tarif, akses peran, penyimpanan lokal, QR, scanner, dan laporan memakai test runner bawaan Node.js:
+Jalankan pengujian tingkat atas dengan Node.js:
 
 ```bash
 node --test tests/*.test.js
 ```
 
-Demo ini belum mewakili kesiapan rilis. Integrasi backend, autentikasi dan otorisasi server, penyimpanan berkas, serta pembayaran sungguhan masih perlu dibangun sebelum digunakan oleh member atau staf.
+Kredensial backend dan data operasional tidak disediakan sebagai akun demo di repository ini. Gunakan proyek Supabase dan akun yang dikelola secara aman untuk pengujian.

@@ -6,13 +6,10 @@
   <meta name="theme-color" content="#111827">
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
-  <meta name="description" content="Lihat masa aktif dan layanan MaxGym Anda.">
-  <meta property="og:title" content="Beranda | MaxGym Mobile">
-  <meta property="og:description" content="Status keanggotaan MaxGym dan akses layanan.">
-  <title>Beranda | MaxGym Mobile</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <meta name="description" content="Lihat masa aktif dan layanan 3DGYM Anda.">
+  <meta property="og:title" content="Beranda | 3DGYM">
+  <meta property="og:description" content="Status keanggotaan 3DGYM dan akses layanan.">
+  <title>Beranda | 3DGYM</title>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="assets/css/style.css" rel="stylesheet">
@@ -41,7 +38,7 @@
 
       <section class="section-block" id="dashboard-promo" aria-labelledby="promo-title">
         <div class="d-flex align-items-center justify-content-between mb-2">
-          <h2 class="section-title" id="promo-title">Info MaxGym</h2>
+          <h2 class="section-title" id="promo-title">Info 3DGYM</h2>
           <a class="small-label text-brand text-decoration-none" href="profil.html#promo-list">Semua info</a>
         </div>
         <div id="promo-view" class="promo-panel" aria-live="polite"></div>
@@ -54,6 +51,7 @@
         <div class="quick-actions">
           <a class="quick-action" href="layanan.html?jenis=gym&mode=extend"><i class="bi bi-calendar-plus" aria-hidden="true"></i><strong>Perpanjang gym</strong></a>
           <a class="quick-action" href="layanan.html?jenis=pt"><i class="bi bi-person-workspace" aria-hidden="true"></i><strong>Pilih layanan PT</strong></a>
+          <a class="quick-action" href="produk.html"><i class="bi bi-bag" aria-hidden="true"></i><strong>Lihat produk</strong></a>
           <a class="quick-action" href="riwayat.html"><i class="bi bi-receipt" aria-hidden="true"></i><strong>Riwayat transaksi</strong></a>
           <a class="quick-action" href="profil.html"><i class="bi bi-person-gear" aria-hidden="true"></i><strong>Kelola profil</strong></a>
         </div>
@@ -67,16 +65,22 @@
         <div id="latest-transaction-view" class="surface-card surface-card--pad"></div>
       </section>
     </main>
-    <footer class="app-footer-note" data-gym-footer role="contentinfo">Mode demo, data hanya tersimpan di browser ini.</footer>
+    <footer class="app-footer-note" data-gym-footer role="contentinfo">3DGYM</footer>
     <nav class="bottom-nav" data-bottom-nav aria-label="Navigasi utama">
       <a class="bottom-nav-link" href="dashboard.html" aria-current="page"><i class="bi bi-house-door" aria-hidden="true"></i><span>Beranda</span></a>
       <a class="bottom-nav-link" href="layanan.html"><i class="bi bi-activity" aria-hidden="true"></i><span>Layanan</span></a>
+      <a class="bottom-nav-link" href="produk.html"><i class="bi bi-bag" aria-hidden="true"></i><span>Produk</span></a>
       <a class="bottom-nav-link" href="riwayat.html"><i class="bi bi-receipt" aria-hidden="true"></i><span>Riwayat</span></a>
       <a class="bottom-nav-link" href="profil.html"><i class="bi bi-person" aria-hidden="true"></i><span>Profil</span></a>
     </nav>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
-  <script src="assets/js/tarif.js" defer></script>
-  <script src="assets/js/app.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" defer></script>
+  <script src="assets/js/supabase-config.js?v=20261207-qrfix" defer></script>
+  <script src="assets/js/supabase-client.js?v=20261207-qrfix" defer></script>
+  <script src="assets/js/session-activity.js" defer></script>
+  <script src="assets/js/data-access.js?v=20261207-qrfix" defer></script>
+  <script src="assets/js/tarif.js?v=20261207-qrfix" defer></script>
+  <script src="assets/js/app.js?v=20261207-qrfix" defer></script>
 </body>
 </html>
