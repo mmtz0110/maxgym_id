@@ -6,18 +6,14 @@
       ? 'dashboard.html' : null;
   }
 
-  function loginAdmin(email, password, storage = root.localStorage) {
+  async function loginAdmin(email, password) {
     const app = root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
     if (!app || typeof app.login !== 'function') return null;
 
-    if (typeof app.logout === 'function') app.logout(storage);
-    const loginSession = app.login(email, password, storage);
-    const session = typeof app.getSession === 'function'
-      ? app.getSession(storage)
-      : loginSession;
+    const session = await app.login(email, password);
 
     if (!resolveAdminDestination(session)) {
-      if (typeof app.logout === 'function') app.logout(storage);
+      if (typeof app.logout === 'function') await app.logout();
       return null;
     }
     return session;
@@ -47,6 +43,61 @@
     'staff',
     'settings',
   ];
+  const OPTIONAL_ADMIN_SCRIPTS = {
+    scanner: {
+      globalName: 'Html5Qrcode',
+      src: 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js',
+      error: 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk memakai kamera atau unggah gambar QR.',
+    },
+    qr: {
+      globalName: 'QRCode',
+      src: 'https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js',
+      error: 'Pustaka QR tidak tersedia. Periksa koneksi internet, lalu coba lagi.',
+    },
+    jszip: {
+      globalName: 'JSZip',
+      src: 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+      error: 'Pustaka ZIP tidak tersedia. Periksa koneksi internet, lalu muat ulang halaman.',
+    },
+  };
+  const optionalScriptLoads = new WeakMap();
+
+  function loadOptionalScript(name, options = {}) {
+    const definition = OPTIONAL_ADMIN_SCRIPTS[name];
+    if (!definition) return Promise.reject(new Error('Pustaka admin tidak dikenal.'));
+    const target = options.globalObject || root;
+    if (typeof target[definition.globalName] === 'function') {
+      return Promise.resolve(target[definition.globalName]);
+    }
+    const doc = options.document || target.document || root.document;
+    if (!doc?.createElement || !doc.head?.appendChild) return Promise.reject(new Error(definition.error));
+
+    let loads = optionalScriptLoads.get(target);
+    if (!loads) {
+      loads = new Map();
+      optionalScriptLoads.set(target, loads);
+    }
+    if (loads.has(name)) return loads.get(name);
+
+    const script = doc.createElement('script');
+    script.src = definition.src;
+    script.async = true;
+    const request = new Promise((resolve, reject) => {
+      script.onload = () => {
+        const library = target[definition.globalName];
+        if (typeof library === 'function') resolve(library);
+        else reject(new Error(definition.error));
+      };
+      script.onerror = () => reject(new Error(definition.error));
+      doc.head.appendChild(script);
+    }).catch((error) => {
+      loads.delete(name);
+      script.remove?.();
+      throw error;
+    });
+    loads.set(name, request);
+    return request;
+  }
 
   function getApp(options = {}) {
     return options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
@@ -77,8 +128,9 @@
     if (normalizedRole === 'super_admin') return true;
     return false;
   }
-  let activeAttendanceScan = null;
   let activeHtml5QrCode = null;
+  let attendanceScanInProgress = false;
+  let attendanceCameraDisarmed = true;
   let adminModalContext = null;
   let activeAdminModal = null;
   let activeAdminModalInstance = null;
@@ -120,15 +172,47 @@
     return true;
   }
 
-  function initAdminShell(options = {}) {
+  async function initAdminShell(options = {}) {
     const doc = options.document || root.document;
     const storage = options.storage || root.localStorage;
     const app = options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
     if (!doc) return false;
 
-    const session = app && typeof app.getSession === 'function'
-      ? app.getSession(storage)
-      : null;
+    const themeApi = root.MaxGymAdminTheme;
+    const activeTheme = themeApi?.applySavedTheme
+      ? themeApi.applySavedTheme(doc, storage)
+      : (doc.documentElement?.getAttribute('data-admin-theme') === 'dark' ? 'dark' : 'light');
+    const themeToggle = doc.querySelector('[data-admin-theme-toggle]');
+    const updateThemeToggle = (theme) => {
+      themeToggle?.setAttribute('aria-pressed', String(theme === 'dark'));
+      themeToggle?.setAttribute('aria-label', 'Ganti tema');
+    };
+    updateThemeToggle(activeTheme);
+    themeToggle?.addEventListener('click', () => {
+      const currentTheme = doc.documentElement?.getAttribute('data-admin-theme') === 'dark' ? 'dark' : 'light';
+      const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+      const appliedTheme = themeApi?.setTheme
+        ? themeApi.setTheme(nextTheme, doc, storage)
+        : nextTheme;
+      updateThemeToggle(appliedTheme);
+    });
+
+    let session = null;
+    if (app && typeof app.getCurrentSession === 'function') {
+      const current = await app.getCurrentSession();
+      if (current.error) {
+        const notice = doc.querySelector('#admin-global-notice');
+        if (notice) {
+          notice.hidden = false;
+          notice.textContent = current.error.message;
+          notice.setAttribute('role', 'alert');
+        }
+        return false;
+      }
+      session = current.data;
+    } else if (app && typeof app.getSession === 'function') {
+      session = app.getSession(storage);
+    }
     const redirect = app && typeof app.guardAdminRoute === 'function'
       ? app.guardAdminRoute(session)
       : (!session || !normalizeAdminRole(session.role) ? 'index.html' : null);
@@ -139,6 +223,7 @@
     }
 
     const role = normalizeAdminRole(session?.role);
+    let adminWorkspaceReady = false;
     adminModalContext = { document: doc, storage, session, role };
     doc.querySelectorAll('[data-admin-module]').forEach((button) => {
       const moduleId = button.dataset.adminModule === 'overview' ? 'dashboard' : button.dataset.adminModule;
@@ -177,8 +262,17 @@
     });
 
     doc.querySelectorAll('[data-admin-module]').forEach((button) => {
-      button.addEventListener('click', () => {
-        switchAdminModule(button.dataset.adminModule, { role, document: doc, location: null });
+      button.addEventListener('click', async () => {
+        const moduleId = button.dataset.adminModule === 'overview' ? 'dashboard' : button.dataset.adminModule;
+        switchAdminModule(moduleId, { role, document: doc, location: null });
+        if (adminWorkspaceReady) {
+          if (moduleId === 'qr') {
+            setAdminModuleLoading(doc, moduleId, true);
+            try { await loadOptionalScript('qr'); } catch { /* The QR view renders its retry message below. */ }
+          }
+          renderAdminModule(moduleId, { document: doc, role, storage });
+          setAdminModuleLoading(doc, moduleId, false);
+        } else setAdminModuleLoading(doc, moduleId, true);
         if (button.dataset.adminModule !== 'scanner') {
           const scannerContent = doc.querySelector('[data-admin-module-panel="scanner"] [data-admin-content]');
           resetAttendanceScan(scannerContent);
@@ -198,32 +292,58 @@
 
     const name = doc.querySelector('[data-admin-name]');
     if (name) name.textContent = session.nama_lengkap || (normalizeAdminRole(session.role) ? 'Admin' : 'Pengguna');
-    initAdminModules(options, session);
+    await initAdminModules(options, session);
+    adminWorkspaceReady = true;
 
     doc.querySelectorAll('[data-admin-logout]').forEach((button) => {
-      button.addEventListener('click', () => {
-        app?.logout?.(storage);
-        if (options.location) options.location.assign('index.html');
-        else root.location?.assign('index.html');
+      button.addEventListener('click', async () => {
+        try {
+          await app?.logout?.();
+          if (options.location) options.location.replace('index.html?logout=1');
+          else root.location?.replace('index.html?logout=1');
+        } catch (error) {
+          const notice = doc.querySelector('#admin-global-notice');
+          if (notice) {
+            notice.hidden = false;
+            notice.textContent = error.message || 'Sesi tidak dapat ditutup.';
+            notice.setAttribute('role', 'alert');
+          }
+        }
       });
     });
     return true;
   }
 
-  function initAdminLogin(options = {}) {
+  async function initAdminLogin(options = {}) {
     const doc = options.document || root.document;
-    const storage = options.storage || root.localStorage;
     const app = options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
     if (!doc) return;
 
-    if (app && typeof app.getSession === 'function') {
-      const currentSession = app.getSession(storage);
+    if (app && typeof app.getCurrentSession === 'function') {
+      const current = await app.getCurrentSession();
+      if (current.error) {
+        showAdminError(doc.querySelector('#admin-login-message'), current.error.message);
+        return;
+      }
+      const currentSession = current.data;
       if (resolveAdminDestination(currentSession)) {
         if (options.location) options.location.assign('dashboard.html');
         else root.location?.assign('dashboard.html');
         return;
       }
-      if (currentSession && typeof app.logout === 'function') app.logout(storage);
+    } else if (app && typeof app.getSession === 'function') {
+      const currentSession = app.getSession();
+      if (resolveAdminDestination(currentSession)) {
+        if (options.location) options.location.assign('dashboard.html');
+        else root.location?.assign('dashboard.html');
+        return;
+      }
+    }
+
+    const location = options.location || root.location;
+    if (new URLSearchParams(location?.search || '').get('logout') === '1') {
+      const message = doc.querySelector('#admin-login-message');
+      if (message) message.textContent = 'Anda telah logout. Lakukan login terlebih dahulu.';
     }
 
     const form = doc.querySelector('#admin-login-form');
@@ -231,25 +351,21 @@
     const passwordInput = doc.querySelector('#admin-password');
     const message = doc.querySelector('#admin-login-message');
 
-    doc.querySelectorAll('[data-demo-email][data-demo-password]').forEach((button) => {
-      button.addEventListener('click', () => {
-        if (emailInput) emailInput.value = button.dataset.demoEmail || '';
-        if (passwordInput) passwordInput.value = button.dataset.demoPassword || '';
-        message?.replaceChildren();
-        emailInput?.focus();
-      });
-    });
-
-    form?.addEventListener('submit', (event) => {
+    if (root.maxGymSupabaseError) showAdminError(message, root.maxGymSupabaseError.message);
+    form?.addEventListener('submit', async (event) => {
       event.preventDefault();
 
-      const session = loginAdmin(emailInput?.value || '', passwordInput?.value || '', storage);
-      if (!resolveAdminDestination(session)) {
-        showAdminError(message, 'Akun tidak valid atau bukan akun admin.');
-        return;
+      try {
+        const session = await loginAdmin(emailInput?.value || '', passwordInput?.value || '');
+        if (!resolveAdminDestination(session)) {
+          showAdminError(message, 'Akun ini tidak memiliki akses ke panel admin.');
+          return;
+        }
+        if (options.location) options.location.assign('dashboard.html');
+        else root.location?.assign('dashboard.html');
+      } catch (error) {
+        showAdminError(message, error.message || 'Login gagal. Periksa kembali email dan password.');
       }
-      if (options.location) options.location.assign('dashboard.html');
-      else root.location?.assign('dashboard.html');
     });
   }
 
@@ -267,7 +383,18 @@
   const QR_CATEGORIES = { penjaga: 'Penjaga', pegawai: 'Pegawai', member: 'Member' };
   let qrSequence = 0;
   let cashierCart = [];
+  let cashierFilter = 'all';
+  let cashierMemberId = '';
+  let cashierPaymentMethod = 'tunai';
   let latestQrTimestamp = 0;
+  const EMPTY_ADMIN_DATA = Object.freeze({
+    users: [], employees: [], staff: [], employeeAttendance: [], memberAttendance: [],
+    guardAttendance: [], products: [], expenses: [], payroll: [],
+    serviceTransactions: [], serviceSales: [], sales: [],
+    transactions: [], qrRecords: [], reportRows: [], settings: {},
+  });
+  let currentAdminData = EMPTY_ADMIN_DATA;
+  let adminWorkspaceError = null;
 
   function readAdminValue(storage, key, fallback) {
     try {
@@ -290,10 +417,9 @@
     return { date: dateValue, time: timeValue };
   }
 
-  function getDashboardCounts(storage = root.localStorage) {
-    if (!storage) return { petugas: 0, pegawai: 0, petugasAbsensi: 0, member: 0 };
-    const users = readAdminValue(storage, 'users', []);
-    const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
+  function getDashboardCounts(data = currentAdminData) {
+    const users = data.users || [];
+    const employees = data.employees || [];
     return {
       petugas: users.filter((user) => user.role === 'super_admin' || user.role === 'kasir').length,
       pegawai: employees.length,
@@ -416,7 +542,7 @@
       return { ok: false, message: 'Pilih tindakan Absen Masuk atau Absen Pulang.' };
     }
     if (!decoded || !['penjaga', 'pegawai', 'member'].includes(decoded.category) || !String(decoded.recordId || '').trim()) {
-      return { ok: false, message: 'QR tidak dikenali. Gunakan payload MAXGYM yang valid.' };
+      return { ok: false, message: 'QR tidak dikenali. Periksa kategori dan ID pada kode tersebut.' };
     }
     if (!storage) return { ok: false, message: 'Penyimpanan browser tidak tersedia.' };
     const identity = findAttendanceIdentity(decoded, storage);
@@ -482,93 +608,286 @@
     };
   }
 
-  function localDate(offset = 0) {
-    const date = new Date();
-    date.setDate(date.getDate() + offset);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const JAKARTA_TIME_ZONE = 'Asia/Jakarta';
+
+  function jakartaDateFromTimestamp(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value || '').slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: JAKARTA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(date);
   }
 
-  function buildDummyAdminData(storage = root.localStorage) {
-    if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
-    const app = root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
-    app?.initializeStore?.(storage);
+  function businessDate(value) {
+    const raw = String(value || '');
+    return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : jakartaDateFromTimestamp(raw);
+  }
 
-    const users = readAdminValue(storage, 'users', []);
-    const members = users.filter((user) => user.role === 'member');
-    const seed = (key, value) => {
-      if (storage.getItem(key) === null) writeAdminValue(storage, key, value);
-      return readAdminValue(storage, key, value);
-    };
-    const employees = seed(ADMIN_STORAGE_KEYS.employees, [
-      { id: 'EMP-001', name: 'Andi Kurniawan', title: 'Pelatih', department: 'Operasional', phone: '081300000001', status: 'Aktif' },
-      { id: 'EMP-002', name: 'Maya Lestari', title: 'Kasir', department: 'Front office', phone: '081300000002', status: 'Aktif' },
-      { id: 'EMP-003', name: 'Dimas Saputra', title: 'Petugas kebersihan', department: 'Fasilitas', phone: '081300000003', status: 'Aktif' },
-      { id: 'EMP-004', name: 'Rina Permata', title: 'Personal trainer', department: 'Pelatihan', phone: '081300000004', status: 'Aktif' },
-    ]);
-    const employeeAttendance = seed('admin_employee_attendance', employees.map((employee, index) => ({
-      id: `EAT-${String(index + 1).padStart(3, '0')}`,
-      employeeId: employee.id,
-      date: localDate(-index),
-      time: `${String(6 + index).padStart(2, '0')}:00`,
-      checkOutTime: null,
-      status: index === 3 ? 'Izin' : 'Hadir',
-    })));
-    const attendanceRows = members.slice(0, 4).map((member, index) => ({
-      id: `MAT-${String(index + 1).padStart(3, '0')}`,
-      memberId: member.id_user,
-      name: member.nama_lengkap,
-      date: localDate(-index),
-      time: `${String(7 + index * 2).padStart(2, '0')}:15`,
-      checkOutTime: null,
-      status: index === 3 ? 'Selesai' : 'Hadir',
+  function getJakartaDate(offset = 0, now = new Date()) {
+    const target = new Date(now.getTime() + offset * 86400000);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: JAKARTA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(target);
+  }
+
+  function localDate(offset = 0) {
+    return getJakartaDate(offset);
+  }
+
+  function mapAdminWorkspace(workspace = {}) {
+    const accountUsers = (workspace.user_profiles || []).map((profile) => ({
+      id_user: profile.id,
+      nama_lengkap: profile.full_name,
+      tempat_lahir: profile.birth_place,
+      tanggal_lahir: profile.birth_date,
+      jenis_kelamin: profile.gender,
+      no_telepon: profile.phone,
+      email: profile.email,
+      alamat: profile.address,
+      role: profile.role,
+      status_akun: profile.account_status,
+      created_at: profile.created_at,
+      ...(profile.role === 'member' ? { memberType: 'account' } : {}),
     }));
-    while (attendanceRows.length < 4) {
-      const index = attendanceRows.length;
-      attendanceRows.push({
-        id: `MAT-${String(index + 1).padStart(3, '0')}`,
-        memberId: `DEMO-${index + 1}`,
-        name: `Data member demo ${index + 1}`,
-        date: localDate(-index),
-        time: `${String(7 + index * 2).padStart(2, '0')}:15`,
-      checkOutTime: null,
-        status: 'Hadir',
-      });
-    }
-    const memberAttendance = seed(ADMIN_STORAGE_KEYS.memberAttendance, attendanceRows);
-    const products = seed(ADMIN_STORAGE_KEYS.products, [
-      { id: 'PRD-001', name: 'Air mineral', category: 'Minuman', price: 5000, stock: 40, status: 'Aktif' },
-      { id: 'PRD-002', name: 'Handuk kecil', category: 'Perlengkapan', price: 35000, stock: 12, status: 'Aktif' },
-      { id: 'PRD-003', name: 'Protein bar', category: 'Nutrisi', price: 18000, stock: 20, status: 'Aktif' },
-      { id: 'PRD-004', name: 'Sarung tangan gym', category: 'Perlengkapan', price: 85000, stock: 8, status: 'Aktif' },
-    ]);
-    const expenses = seed(ADMIN_STORAGE_KEYS.expenses, [
-      { id: 'EXP-001', date: localDate(-2), category: 'Perawatan alat', description: 'Pelumas treadmill', amount: 175000, method: 'Transfer' },
-      { id: 'EXP-002', date: localDate(-5), category: 'Utilitas', description: 'Tagihan air', amount: 325000, method: 'Transfer' },
-      { id: 'EXP-003', date: localDate(-8), category: 'Kebersihan', description: 'Perlengkapan kebersihan', amount: 125000, method: 'Tunai' },
-    ]);
-    const payroll = seed(ADMIN_STORAGE_KEYS.payroll, employees.map((employee, index) => ({
-      id: `PAY-${String(index + 1).padStart(3, '0')}`,
-      employeeId: employee.id,
-      employee: employee.name,
-      period: localDate().slice(0, 7),
-      base: [4200000, 3800000, 3200000, 4500000][index],
-      bonus: index === 3 ? 250000 : 0,
-      status: 'Belum dibayar',
-    })));
-    const transactions = seed(ADMIN_STORAGE_KEYS.transactions, []);
-    const settings = seed(ADMIN_STORAGE_KEYS.settings, {
-      gymName: 'MaxGym Performance',
-      address: 'Jl. Merdeka No. 18, Bandung',
-      phone: '022-7000-0000',
-      openingHours: '06:00–22:00',
-      currency: 'IDR',
-      staff: [
-        { id: 'STF-001', name: 'Maya Lestari', email: 'maya@maxgym.id', access: 'Kasir', status: 'Aktif' },
-        { id: 'STF-002', name: 'Andi Kurniawan', email: 'andi@maxgym.id', access: 'Petugas', status: 'Aktif' },
-      ],
+    const operationalUsers = (workspace.members || [])
+      .filter((member) => !member.profile_id)
+      .map((member) => ({
+        id_user: member.id,
+        nama_lengkap: member.full_name,
+        tempat_lahir: member.birth_place,
+        tanggal_lahir: member.birth_date,
+        jenis_kelamin: member.gender,
+        no_telepon: member.phone,
+        email: member.email || '',
+        alamat: member.address,
+        role: 'member',
+        status_akun: member.status,
+        created_at: member.created_at,
+        memberType: 'operational',
+      }));
+    const users = [...accountUsers, ...operationalUsers];
+    const employees = (workspace.employees || []).map((employee) => ({
+      id: employee.id,
+      name: employee.full_name,
+      title: employee.job_title,
+      department: employee.department,
+      phone: employee.phone,
+      status: employee.status,
+    }));
+    const staff = (workspace.staff_accounts || []).map((account) => ({
+      id: account.profile_id,
+      staffAccountId: account.id,
+      name: account.full_name,
+      email: account.email,
+      role: account.staff_type,
+      status: account.status,
+      employeeId: account.employee_id,
+    }));
+    const employeeAttendance = (workspace.employee_attendance || []).map((row) => ({
+      id: row.id,
+      employeeId: row.employee_id,
+      date: row.attendance_date,
+      time: row.check_in,
+      checkOutTime: row.check_out,
+      status: row.status === 'Alpa' ? 'Alfa' : row.status,
+      recordSource: row.record_source,
+    }));
+    const memberAttendance = (workspace.member_attendance || []).map((row) => ({
+      id: row.id,
+      memberId: row.member_id,
+      date: row.attendance_date,
+      time: row.check_in,
+      checkOutTime: row.check_out,
+      status: row.status === 'Alpa' ? 'Alfa' : row.status,
+      isPt: row.attendance_type === 'pt',
+      recordSource: row.record_source,
+    }));
+    const guardAttendance = (workspace.guard_attendance || []).map((row) => ({
+      id: row.id,
+      recordId: row.staff_account_id,
+      date: row.attendance_date,
+      time: row.check_in,
+      checkOutTime: row.check_out,
+      status: row.status,
+    }));
+    const products = (workspace.products || []).map((product) => ({
+      id: product.id,
+      name: product.name,
+      category: product.category,
+      price: product.unit_price,
+      stock: product.stock,
+      status: product.status,
+      productType: product.product_type || 'product',
+      serviceKind: product.service_kind || '',
+      description: product.description || '',
+      memberEffect: product.member_effect || '',
+      durationValue: product.duration_value,
+      durationUnit: product.duration_unit || 'days',
+      gymBonusMonths: product.gym_bonus_months || 0,
+    }));
+    const expenses = (workspace.expenses || []).map((expense) => ({
+      id: expense.id,
+      date: expense.expense_date,
+      category: expense.category,
+      description: expense.description,
+      amount: expense.amount,
+      method: expense.payment_method === 'transfer' ? 'Transfer' : 'Tunai',
+    }));
+    const payroll = (workspace.payroll || []).map((record) => ({
+      id: record.id,
+      employeeId: record.employee_id,
+      employee: employees.find((employee) => employee.id === record.employee_id)?.name || '',
+      period: String(record.period || '').slice(0, 7),
+      base: record.base_amount,
+      bonus: record.bonus_amount,
+      status: record.status,
+      paidAt: record.paid_at,
+    }));
+    const serviceSaleItems = workspace.service_sale_items || [];
+    const serviceLinkedTransactionIds = new Set(serviceSaleItems.map((item) => item.service_transaction_id).filter(Boolean));
+    const serviceTransactions = (workspace.service_transactions || []).filter((record) =>
+      !serviceLinkedTransactionIds.has(record.id)).map((record) => ({
+      id_transaksi: record.id,
+      kode_transaksi: record.code,
+      id_user: record.member_id,
+      jenis_transaksi: record.kind,
+      jenis_paket_pt: record.pt_package,
+      durasi_bulan: record.duration_months,
+      total_bayar: record.total_amount,
+      metode_bayar: record.payment_method,
+      bukti_bayar: record.receipt_name,
+      receiptPath: record.receipt_path,
+      status: record.status,
+      tgl_transaksi: record.created_at,
+      reviewedAt: record.reviewed_at,
+    }));
+    const saleItems = workspace.sale_items || [];
+    const sales = (workspace.sales || []).map((sale) => ({
+      id: sale.id,
+      code: sale.code,
+      id_user: sale.member_id,
+      customer: sale.member_id
+        ? users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Pembeli umum'
+        : sale.guest_name || 'Pembeli umum',
+      guestName: sale.guest_name || '',
+      guestEmail: sale.guest_email || '',
+      guestOrder: !sale.member_id && Boolean(sale.guest_name),
+      date: sale.created_at,
+      method: sale.payment_method,
+      total: sale.total_amount,
+      status: sale.status,
+      cashierId: sale.cashier_id,
+      receiptPath: sale.receipt_path,
+      receiptEmailStatus: sale.receipt_email_status || 'not_sent',
+      reviewedAt: sale.reviewed_at,
+      items: saleItems.filter((item) => item.sale_id === sale.id).map((item) => ({
+        id: item.product_id,
+        name: item.product_name,
+        price: item.unit_price,
+        quantity: item.quantity,
+        subtotal: item.subtotal,
+      })),
+    }));
+    const serviceSales = (workspace.service_sales || []).map((sale) => ({
+      id: sale.id,
+      code: sale.code,
+      memberId: sale.member_id,
+      customer: users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Member',
+      cashierId: sale.cashier_id,
+      method: sale.payment_method,
+      total: sale.total_amount,
+      status: sale.status,
+      date: sale.created_at,
+      items: serviceSaleItems.filter((item) => item.service_sale_id === sale.id).map((item) => ({
+        id: item.product_id || item.offering_id || item.service_transaction_id,
+        serviceTransactionId: item.service_transaction_id,
+        name: item.offering_name,
+        kind: item.kind,
+        price: item.unit_price,
+        quantity: item.quantity,
+        subtotal: item.subtotal,
+      })),
+    }));
+    const qrRecords = (workspace.qr_codes || []).map((record) => {
+      const source = record.category === 'pegawai'
+        ? employees.find((employee) => employee.id === record.employee_id)
+        : record.category === 'member'
+          ? users.find((user) => user.id_user === record.member_id)
+          : staff.find((account) => account.staffAccountId === record.staff_account_id);
+      return {
+        id: record.id,
+        category: QR_CATEGORIES[record.category],
+        categoryKey: record.category,
+        recordId: record.employee_id || record.member_id || record.staff_account_id,
+        name: source?.name || source?.nama_lengkap || 'Identitas',
+        payload: record.payload,
+        createdAt: record.created_at,
+        updatedAt: record.updated_at,
+      };
     });
+    const settingsRow = (workspace.gym_settings || []).find((row) => row.id === 1) || {};
 
-    return { employees, employeeAttendance, memberAttendance, products, expenses, payroll, transactions, settings };
+    return {
+      users,
+      employees,
+      staff,
+      employeeAttendance,
+      memberAttendance,
+      guardAttendance,
+      products,
+      expenses,
+      payroll,
+      serviceTransactions,
+      serviceSales,
+      sales,
+      transactions: [...serviceTransactions, ...serviceSales, ...sales],
+      qrRecords,
+      reportRows: (workspace.payout_report_rows || []).map((row) => ({
+        id: row.id,
+        date: row.payout_date,
+        name: row.description,
+        amount: row.amount,
+        method: row.payment_method,
+      })),
+      settings: {
+        gymName: settingsRow.gym_name || '',
+        address: settingsRow.address || '',
+        phone: settingsRow.phone || '',
+        email: settingsRow.email || '',
+        openingHours: settingsRow.opening_hours || '',
+      },
+    };
+  }
+
+  function readAdminData() {
+    return currentAdminData;
+  }
+
+  async function reloadAdminData() {
+    const dataAccess = root.MaxGymData;
+    if (!dataAccess || typeof dataAccess.getAdminWorkspace !== 'function') {
+      throw new Error('Layanan data admin Supabase belum tersedia.');
+    }
+    const result = await dataAccess.getAdminWorkspace();
+    if (result.error) throw result.error;
+    currentAdminData = mapAdminWorkspace(result.data);
+    adminWorkspaceError = null;
+    return currentAdminData;
+  }
+
+  function setAdminModuleLoading(doc, moduleId, loading) {
+    const panel = doc?.querySelector?.(`[data-admin-module-panel="${moduleId}"] [data-admin-content]`);
+    if (!panel) return;
+    if (loading) {
+      panel.setAttribute?.('aria-busy', 'true');
+      panel.classList?.add('is-loading');
+      if (!panel.innerHTML?.trim()) {
+        panel.innerHTML = '<div class="admin-skeleton" role="status" aria-label="Memuat data"><span></span><span></span><span></span></div>';
+      }
+      return;
+    }
+    panel.removeAttribute?.('aria-busy');
+    panel.classList?.remove('is-loading');
   }
 
   function escapeHTML(value) {
@@ -606,77 +925,26 @@
     return payload;
   }
 
-  function formatReceiptMoney(value) {
-    return formatMoney(value).replace(/\s/g, '');
-  }
-
   function buildReceipt(transaction, details = {}) {
-    if (!transaction || typeof transaction !== 'object') return null;
-    const code = transaction.code || transaction.kode_transaksi || transaction.id_transaksi || transaction.id || '—';
-    const date = transaction.date || transaction.tgl_transaksi || transaction.created_at || '—';
-    const total = Number(transaction.total ?? transaction.total_bayar ?? 0);
-    const rawPaymentMethod = transaction.method
-      || transaction.paymentMethod
-      || transaction.payment_method
-      || transaction.metode_bayar
-      || transaction.metode_pembayaran
-      || 'Tidak dicatat';
-    const paymentMethod = ({
-      tunai: 'Tunai',
-      cash: 'Tunai',
-      transfer: 'Transfer',
-      kartu: 'Kartu',
-      'kartu debit': 'Kartu debit',
-      debit: 'Kartu debit',
-    })[String(rawPaymentMethod).trim().toLowerCase()] || rawPaymentMethod;
-    const member = details.member
-      || transaction.member
-      || transaction.memberName
-      || transaction.customer
-      || transaction.nama_member
-      || 'Pembeli umum';
-    const items = Array.isArray(transaction.items) ? transaction.items : [];
-    const lines = items.map((item) => {
-      const quantity = Number(item.quantity ?? item.qty ?? item.jumlah ?? 1);
-      const unitPrice = Number(item.price ?? item.harga ?? 0);
-      const subtotal = Number(item.subtotal ?? item.total ?? unitPrice * quantity);
-      return `<tr><td>${escapeHTML(item.name || item.nama || item.description || 'Item')}</td><td>${quantity}</td><td>${formatReceiptMoney(subtotal)}</td></tr>`;
-    });
-    if (!lines.length) {
-      const label = ({
-        gym_baru: 'Pendaftaran gym',
-        gym_extend: 'Perpanjangan gym',
-        pt: 'Personal trainer',
-      })[transaction.jenis_transaksi] || transaction.jenis_transaksi || 'Layanan gym';
-      lines.push(`<tr><td>${escapeHTML(label)}</td><td>1</td><td>${formatReceiptMoney(total)}</td></tr>`);
+    const app = getApp();
+    if (typeof app?.buildReceiptMarkup !== 'function') {
+      throw new Error('Pembuat struk belum tersedia.');
     }
-
-    return `<section class="admin-print-receipt" aria-label="Struk pembayaran">
-      <header><h1>${escapeHTML(details.gymName || 'MaxGym Performance')}</h1><p>Bukti pembayaran</p></header>
-      <dl><div><dt>Kode transaksi</dt><dd>${escapeHTML(code)}</dd></div><div><dt>Tanggal</dt><dd>${escapeHTML(date)}</dd></div><div><dt>Member</dt><dd>${escapeHTML(member)}</dd></div></dl>
-      <table><thead><tr><th>Item / tarif</th><th>Jumlah</th><th>Subtotal</th></tr></thead><tbody>${lines.join('')}</tbody></table>
-      <p class="admin-receipt-payment">Metode pembayaran: ${escapeHTML(paymentMethod)}</p>
-      <p class="admin-receipt-total">Total <strong>${formatReceiptMoney(total)}</strong></p>
-    </section>`;
+    return app.buildReceiptMarkup(transaction, details, 'print');
   }
 
-  function printReceipt(transactionId, storage = root.localStorage, windowObject = root) {
-    const appTransactions = readAdminValue(storage, 'transaksi', []);
-    const demoTransactions = readAdminValue(storage, ADMIN_STORAGE_KEYS.transactions, []);
-    const transaction = [...demoTransactions, ...appTransactions]
+  function printReceipt(transactionId, data = currentAdminData, windowObject = root) {
+    const transaction = (data.transactions || [])
       .find((item) => String(item.id) === String(transactionId)
         || String(item.id_transaksi) === String(transactionId));
     const documentObject = windowObject?.document || root.document;
-    if (!transaction || typeof windowObject?.print !== 'function' || !documentObject?.body) return;
+    if (!transaction || !['disetujui', 'Selesai'].includes(transaction.status)
+      || typeof windowObject?.print !== 'function' || !documentObject?.body) return;
 
-    const users = readAdminValue(storage, 'users', []);
-    const member = transaction.id_user
-      ? users.find((user) => String(user.id_user) === String(transaction.id_user))?.nama_lengkap
-      : undefined;
-    const settings = readAdminValue(storage, ADMIN_STORAGE_KEYS.settings, {});
     const receipt = buildReceipt(transaction, {
-      gymName: settings.gymName || 'MaxGym Performance',
-      member,
+      gymName: data.settings?.gymName || '3DGYM Performance',
+      member: transaction.customer
+        || data.users?.find((user) => user.id_user === transaction.id_user)?.nama_lengkap,
     });
     documentObject.querySelector('.admin-print-receipt')?.remove();
     const receiptContainer = documentObject.createElement('div');
@@ -698,9 +966,9 @@
       columns: [['name', 'Nama'], ['title', 'Jabatan'], ['department', 'Bagian'], ['phone', 'Telepon'], ['status', 'Status']],
     },
     members: {
-      key: 'users', title: 'Data Member', description: 'Kelola profil akun. Status pendaftaran hanya dapat diubah melalui antrean validasi.',
+      key: 'users', title: 'Data Member', description: 'Kelola member dengan atau tanpa akun portal dari Supabase.',
       fields: [
-        ['nama_lengkap', 'Nama member', 'text'], ['email', 'Email', 'email'], ['no_telepon', 'Nomor telepon', 'tel'],
+        ['nama_lengkap', 'Nama member', 'text'], ['no_telepon', 'Nomor telepon', 'tel'],
         ['alamat', 'Alamat', 'text'],
       ],
       columns: [['nama_lengkap', 'Nama'], ['email', 'Email'], ['no_telepon', 'Telepon'], ['alamat', 'Alamat'], ['status_akun', 'Status']],
@@ -724,18 +992,20 @@
     payroll: {
       key: ADMIN_STORAGE_KEYS.payroll, title: 'Gaji Pegawai', description: 'Kelola pembayaran gaji per periode.',
       fields: [
-        ['employee', 'Nama pegawai', 'text'], ['period', 'Periode (YYYY-MM)', 'month'], ['base', 'Gaji pokok (Rp)', 'number'],
+        ['employeeId', 'Nama pegawai', 'employee'], ['period', 'Periode (YYYY-MM)', 'month'], ['base', 'Gaji pokok (Rp)', 'number'],
         ['bonus', 'Bonus (Rp)', 'number'], ['status', 'Status pembayaran', 'select', ['Belum dibayar', 'Dibayar']],
       ],
       columns: [['employee', 'Pegawai'], ['period', 'Periode'], ['base', 'Gaji pokok', 'money'], ['bonus', 'Bonus', 'money'], ['status', 'Status']],
     },
     staff: {
-      key: ADMIN_STORAGE_KEYS.settings, nested: 'staff', title: 'Data Petugas', description: 'Kelola akun petugas demo dan tingkat akses.',
+      key: 'staff_accounts', title: 'Data Petugas', description: 'Kelola akun Kasir dan Super Admin.',
       fields: [
-        ['name', 'Nama petugas', 'text'], ['email', 'Email', 'email'], ['access', 'Akses', 'select', ['Kasir', 'Petugas', 'Supervisor']],
+        ['name', 'Nama petugas', 'text'], ['email', 'Email', 'email'],
+        ['role', 'Peran', 'select', [['kasir', 'Kasir'], ['super_admin', 'Super Admin']]],
         ['status', 'Status', 'select', ['Aktif', 'Nonaktif']],
+        ['password', 'Password awal', 'password'],
       ],
-      columns: [['name', 'Nama'], ['email', 'Email'], ['access', 'Akses'], ['status', 'Status']],
+      columns: [['name', 'Nama'], ['email', 'Email'], ['role', 'Peran'], ['status', 'Status']],
     },
   };
 
@@ -847,10 +1117,10 @@
       session: root.MaxGymApp?.getSession?.(root.localStorage),
     };
     const doc = context.document || root.document;
-    const storage = context.storage || root.localStorage;
     const role = normalizeAdminRole(context.role || context.session?.role);
-    if (!doc || !storage || !role || !canAccessAdminModule(role, moduleId)) return false;
+    if (!doc || !role || !canAccessAdminModule(role, moduleId)) return false;
 
+    const triggerProductType = context.trigger?.dataset?.productType;
     let modal;
     let form;
     let record = null;
@@ -858,7 +1128,7 @@
       const isEmployee = moduleId === 'employee-attendance';
       const modalId = isEmployee ? 'employee-attendance-modal' : 'member-attendance-modal';
       const formId = isEmployee ? 'employee-attendance-form' : 'member-attendance-form';
-      const rows = readAdminValue(storage, isEmployee ? 'admin_employee_attendance' : ADMIN_STORAGE_KEYS.memberAttendance, []);
+      const rows = isEmployee ? currentAdminData.employeeAttendance : currentAdminData.memberAttendance;
       if (recordId !== undefined && recordId !== null) {
         record = rows.find((row) => String(row.id) === String(recordId));
         if (!record) return false;
@@ -872,7 +1142,15 @@
       const statusField = form.elements?.namedItem?.('status');
       if (idField) idField.value = record?.id || '';
       if (entityField && record) entityField.value = isEmployee ? record.employeeId : record.memberId;
-      if (statusField && record) statusField.value = record.status;
+      if (statusField && record) {
+        if (record.status === 'Selesai' && !Array.from(statusField.options || []).some((option) => option.value === 'Selesai')) {
+          const completedOption = doc.createElement('option');
+          completedOption.value = 'Selesai';
+          completedOption.textContent = 'Selesai';
+          statusField.add(completedOption);
+        }
+        statusField.value = record.status;
+      }
       const title = doc.querySelector(`#${modalId}-title`);
       if (title) title.textContent = `${record ? 'Ubah' : 'Tambah'} Absen ${isEmployee ? 'Pegawai' : 'Member'}`;
       const timestamp = doc.querySelector(isEmployee ? '[data-employee-attendance-timestamp]' : '[data-member-attendance-timestamp]');
@@ -889,7 +1167,12 @@
     } else {
       const config = RECORD_MODULES[moduleId];
       if (!config) return false;
-      const records = getRecords(storage, config);
+      const records = moduleId === 'members' ? currentAdminData.users.filter((user) => user.role === 'member')
+        : moduleId === 'employees' ? currentAdminData.employees
+          : moduleId === 'products' ? currentAdminData.products
+            : moduleId === 'expenses' ? currentAdminData.expenses
+              : moduleId === 'payroll' ? currentAdminData.payroll
+                : currentAdminData.staff;
       const idKey = moduleId === 'members' ? 'id_user' : 'id';
       if (recordId !== undefined && recordId !== null) {
         record = records.find((item) => String(item[idKey]) === String(recordId));
@@ -904,9 +1187,18 @@
       if (idField) idField.value = record ? String(record[idKey]) : '';
       const fields = modal.querySelector('[data-admin-modal-fields]');
       if (!fields) return false;
-      fields.innerHTML = `<input type="hidden" name="id" value="${escapeHTML(record ? record[idKey] : '')}"><div class="admin-form-grid">${config.fields.map((field) => fieldMarkup(field, record?.[field[0]] ?? '')).join('')}</div>`;
+      const isServiceProduct = moduleId === 'products'
+        && (record?.productType === 'service' || triggerProductType === 'service');
+      if (isServiceProduct) {
+        fields.innerHTML = serviceProductFieldsMarkup(record);
+      } else {
+        const editableFields = moduleId === 'staff' && record
+          ? config.fields.filter(([name]) => name !== 'password')
+          : config.fields;
+        fields.innerHTML = `<input type="hidden" name="id" value="${escapeHTML(record ? record[idKey] : '')}"><div class="admin-form-grid">${editableFields.map((field) => fieldMarkup(field, record?.[field[0]] ?? '')).join('')}</div>`;
+      }
       const title = modal.querySelector('[data-admin-modal-title]');
-      if (title) title.textContent = `${record ? 'Ubah' : 'Tambah'} ${config.title.replace(/^Data /, '')}`;
+      if (title) title.textContent = `${record ? 'Ubah' : 'Tambah'} ${isServiceProduct ? 'Layanan Gym' : config.title.replace(/^Data /, '')}`;
       const saveLabel = modal.querySelector('[data-save-label]');
       if (saveLabel) saveLabel.textContent = record ? 'Simpan perubahan' : 'Simpan data';
     }
@@ -961,151 +1253,513 @@
     return true;
   }
 
-  function buildMemberRecord(record, current) {
-    const member = { ...record, role: 'member' };
-    if (current) {
-      if (Object.prototype.hasOwnProperty.call(current, 'status_akun')) member.status_akun = current.status_akun;
-      member.password = current.password;
-      member.created_at = current.created_at;
-    } else {
-      member.status_akun = 'menunggu';
-      member.password = 'demo123';
-      member.created_at = new Date().toISOString();
-    }
-    return member;
-  }
-
   function fieldMarkup([name, label, type, choices], value = '', required = true) {
     const safeValue = escapeHTML(value);
-    const input = type === 'select'
-      ? `<select class="form-select" name="${name}" required>${choices.map((choice) => `<option${String(choice) === String(value) ? ' selected' : ''}>${escapeHTML(choice)}</option>`).join('')}</select>`
-      : `<input class="form-control" name="${name}" type="${type}" value="${safeValue}" ${type === 'number' ? 'min="0" step="1"' : ''} ${required ? 'required' : ''}>`;
+    const input = type === 'employee'
+      ? `<select class="form-select" name="${name}" required><option value="">Pilih pegawai</option>${currentAdminData.employees.map((employee) => `<option value="${escapeHTML(employee.id)}"${String(employee.id) === String(value) ? ' selected' : ''}>${escapeHTML(employee.name)}</option>`).join('')}</select>`
+      : type === 'select'
+      ? `<select class="form-select" name="${name}" ${required ? 'required' : ''}>${choices.map((choice) => {
+        const [optionValue, optionLabel] = Array.isArray(choice) ? choice : [choice, choice];
+        return `<option value="${escapeHTML(optionValue)}"${String(optionValue) === String(value) ? ' selected' : ''}>${escapeHTML(optionLabel)}</option>`;
+      }).join('')}</select>`
+      : `<input class="form-control" name="${name}" type="${type}" value="${safeValue}" ${type === 'number' ? 'min="0" step="1"' : ''} ${type === 'password' ? 'minlength="6" autocomplete="new-password"' : ''} ${required ? 'required' : ''}>`;
     return `<label class="admin-field"><span>${escapeHTML(label)}</span>${input}</label>`;
   }
 
-  function recordModuleMarkup(moduleId, storage) {
+  function serviceProductFieldsMarkup(record) {
+    const fields = [
+      ['name', 'Nama layanan', 'text'],
+      ['kind', 'Jenis layanan', 'select', [['gym_activation', 'Aktivasi Gym'], ['gym_extension', 'Perpanjangan Gym'], ['pt', 'Personal Trainer']]],
+      ['description', 'Deskripsi', 'text'],
+      ['memberEffect', 'Efek keanggotaan (informasi)', 'text'],
+      ['price', 'Harga (Rp)', 'number'],
+      ['durationValue', 'Durasi', 'number'],
+      ['durationUnit', 'Satuan durasi', 'select', [['days', 'Hari'], ['months', 'Bulan']]],
+      ['gymBonusMonths', 'Bonus masa Gym (bulan, khusus PT)', 'number'],
+      ['status', 'Status', 'select', ['Aktif', 'Nonaktif']],
+    ];
+    const values = {
+      ...record,
+      kind: record?.serviceKind || 'gym_activation',
+      gymBonusMonths: record?.gymBonusMonths ?? 0,
+    };
+    return `<input type="hidden" name="id" value="${escapeHTML(record?.id || '')}"><input type="hidden" name="productType" value="service"><div class="admin-form-grid">${fields.map((field) => fieldMarkup(field, values[field[0]] ?? (field[0] === 'durationUnit' ? 'days' : ''), field[0] !== 'description' && field[0] !== 'memberEffect')).join('')}</div>`;
+  }
+
+  function memberImportMarkup(role) {
+    if (!['kasir', 'super_admin'].includes(normalizeAdminRole(role))) {
+      return `<section class="admin-member-import" aria-labelledby="member-import-title"><h3 id="member-import-title">Impor member dari CSV</h3><p>Impor CSV tersedia untuk Kasir dan Super Admin.</p></section>`;
+    }
+
+    const header = ['nama_lengkap', 'no_telepon', 'tanggal_lahir', 'tempat_lahir', 'jenis_kelamin', 'email', 'password', 'alamat'].join(',');
+    const templateHref = `data:text/csv;charset=utf-8,${encodeURIComponent(header)}%0D%0A`;
+    return `<section class="admin-member-import" aria-labelledby="member-import-title">
+      <div class="admin-member-import__heading"><div><h3 id="member-import-title">Impor member dari CSV</h3><p>Pratinjau data sebelum disimpan. Email dan password harus diisi bersama; kosongkan keduanya untuk member tanpa akun portal.</p></div><a class="admin-button admin-button--quiet" href="${escapeHTML(templateHref)}" download="contoh-impor-member.csv">Unduh contoh CSV</a></div>
+      <form data-member-import-form>
+        <label class="admin-field"><span>Pilih file CSV</span><input class="form-control" type="file" accept=".csv,text/csv" data-member-import-file></label>
+        <div class="admin-form-actions"><button class="admin-button" type="submit" data-member-import-submit disabled>Impor baris valid</button><button class="admin-button admin-button--quiet" type="button" data-action="cancel-member-import">Batalkan pratinjau</button></div>
+      </form>
+      <div class="admin-member-import__preview" data-member-import-preview aria-live="polite" hidden></div>
+      <div class="admin-member-import__results" data-member-import-results role="status" aria-live="polite"></div>
+    </section>`;
+  }
+
+  function memberImportPreviewMarkup(parsed) {
+    const rows = parsed.rows.map((row) => `<tr><td data-label="Baris">${row.rowNumber}</td><td data-label="Nama">${escapeHTML(row.nama_lengkap)}</td><td data-label="Telepon">${escapeHTML(row.no_telepon)}</td><td data-label="Tanggal lahir">${escapeHTML(row.tanggal_lahir)}</td><td data-label="Akun">${row.email ? escapeHTML(row.email) : 'Tanpa akun login'}</td></tr>`).join('');
+    const errors = parsed.errors.map((item) => `<li>Baris ${item.rowNumber}: ${escapeHTML(item.error)}</li>`).join('');
+    return `<div class="admin-member-import__preview-content"><h4>Pratinjau CSV</h4><p>${parsed.rows.length} baris siap diimpor, ${parsed.errors.length} baris perlu diperbaiki.</p>${rows ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th scope="col">Baris</th><th scope="col">Nama</th><th scope="col">Telepon</th><th scope="col">Tanggal lahir</th><th scope="col">Akun</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="admin-empty">Tidak ada baris valid untuk diimpor.</p>'}${errors ? `<ul class="admin-member-import__errors">${errors}</ul>` : ''}</div>`;
+  }
+
+  function memberImportResultsMarkup(results) {
+    const imported = results.filter((result) => result.status === 'success').length;
+    const failed = results.length - imported;
+    const rows = results.map((result) => {
+      const isSuccess = result.status === 'success';
+      const label = isSuccess
+        ? result.qrError ? 'Tersimpan, QR perlu dibuat' : 'Tersimpan'
+        : 'Gagal';
+      const details = result.qrError
+        ? `Member tersimpan. QR gagal dibuat: ${result.qrError}`
+        : result.error || (result.accountType === 'operational'
+          ? 'Member operasional tersimpan.'
+          : 'Akun member tersimpan.');
+      return `<li><strong>Baris ${result.rowNumber}: ${label}.</strong> ${escapeHTML(details)}</li>`;
+    }).join('');
+    return `<div class="admin-member-import__summary"><p>${imported} member berhasil disimpan, ${failed} baris gagal.</p><ul>${rows}</ul></div>`;
+  }
+
+  function recordModuleMarkup(moduleId, data, role) {
     const config = RECORD_MODULES[moduleId];
-    let records = getRecords(storage, config);
-    if (moduleId === 'members') records = records.filter((user) => user.role === 'member');
+    const sources = {
+      employees: data.employees,
+      members: data.users.filter((user) => user.role === 'member'),
+      products: data.products,
+      expenses: data.expenses,
+      payroll: data.payroll,
+      staff: data.staff,
+    };
+    const records = sources[moduleId] || [];
     const rows = records.map((record) => `<tr data-record-row data-search="${escapeHTML(config.columns.map(([key]) => record[key]).join(' ').toLowerCase())}">
-      ${config.columns.map(([key, label, format]) => `<td data-label="${escapeHTML(label)}">${format === 'money' ? formatMoney(record[key]) : escapeHTML(record[key])}</td>`).join('')}
-      <td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}"${moduleId === 'members' && record.status_akun === 'menunggu' ? ' disabled title="Selesaikan antrean melalui Setujui atau Tolak"' : ''}>Hapus</button></td>
+      ${config.columns.map(([key, label, format]) => {
+        const value = key === 'role'
+          ? (record.role === 'super_admin' ? 'Super Admin' : record.role === 'kasir' ? 'Kasir' : record.role)
+          : key === 'status_akun' ? (record.status_akun === 'aktif' ? 'Aktif' : 'Nonaktif')
+            : record[key];
+        return `<td data-label="${escapeHTML(label)}">${format === 'money' ? formatMoney(value) : escapeHTML(value)}</td>`;
+      }).join('')}
+      <td data-label="Aksi" class="admin-row-actions">${['employees', 'members', 'staff'].includes(moduleId)
+        ? `<button class="admin-button admin-button--quiet" type="button" data-action="show-qr-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}">${moduleId === 'members' && !(data.qrRecords || []).some((qr) => qr.categoryKey === 'member' && String(qr.recordId) === String(record.id_user)) ? 'Buat/Tampilkan QR' : 'Tampilkan QR'}</button>`
+        : ''}${moduleId !== 'members' || record.memberType !== 'operational' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}">Ubah</button>` : ''}${moduleId === 'members' || moduleId === 'staff'
+        ? `<button class="admin-button admin-button--danger" type="button" data-action="toggle-status-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}" data-status="${escapeHTML(moduleId === 'members' ? record.status_akun : record.status)}">${(moduleId === 'members' ? record.status_akun === 'aktif' : record.status === 'Aktif') ? 'Nonaktifkan' : 'Aktifkan'}</button>`
+        : `<button class="admin-button admin-button--danger" type="button" data-action="delete-record" data-module="${moduleId}" data-id="${escapeHTML(record.id)}">Hapus</button>`}</td>
     </tr>`).join('');
     const columns = config.columns.map(([, label]) => `<th scope="col">${escapeHTML(label)}</th>`).join('');
-    const pending = moduleId === 'members' ? readAdminValue(storage, 'users', []).filter((user) => user.role === 'member' && user.status_akun === 'menunggu') : [];
     const addLabels = {
-      employees: 'Tambah Pegawai', members: 'Tambah Member', products: 'Tambah Produk',
+      employees: 'Tambah Pegawai', members: 'Daftarkan Member', products: 'Tambah Produk',
       expenses: 'Tambah Pengeluaran', payroll: 'Tambah Gaji', staff: 'Tambah Petugas',
     };
-    const pendingQueue = moduleId === 'members' ? `<section class="admin-surface admin-queue"><div class="admin-section-heading"><div><h2>Antrean pendaftaran</h2><p>Persetujuan tetap memperbarui antrean akun yang digunakan aplikasi.</p></div><strong>${pending.length} menunggu</strong></div>
-      ${pending.length ? `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Nama</th><th>Email</th><th>Telepon</th><th>Aksi</th></tr></thead><tbody>${pending.map((user) => `<tr><td data-label="Nama">${escapeHTML(user.nama_lengkap)}</td><td data-label="Email">${escapeHTML(user.email)}</td><td data-label="Telepon">${escapeHTML(user.no_telepon)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button" type="button" data-action="approve-registration" data-id="${escapeHTML(user.id_user)}">Setujui</button><button class="admin-button admin-button--danger" type="button" data-action="reject-registration" data-id="${escapeHTML(user.id_user)}">Tolak</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="admin-empty">Tidak ada pendaftaran yang menunggu validasi.</p>'}
-      </section>` : '';
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><div class="admin-section-actions"><span class="admin-count">${records.length} data</span><button class="admin-button" type="button" data-action="open-admin-modal" data-module="${moduleId}">${addLabels[moduleId]}</button></div></div>
+    const importMarkup = moduleId === 'members' ? memberImportMarkup(role) : '';
+    const addActions = moduleId === 'products'
+      ? `<button class="admin-button" type="button" data-action="open-admin-modal" data-module="products">Tambah Produk</button><button class="admin-button admin-button--quiet" type="button" data-action="open-admin-modal" data-module="products" data-product-type="service">Tambah Layanan Gym</button>`
+      : `<button class="admin-button" type="button" data-action="open-admin-modal" data-module="${moduleId}">${addLabels[moduleId]}</button>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><div class="admin-section-actions">${addActions}</div></div>${importMarkup}
       <label class="admin-search"><span>Cari data</span><input class="form-control" type="search" data-table-search placeholder="Cari nama, kategori, atau status"></label>
-      <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + 1}">Belum ada data. Pilih ${escapeHTML(addLabels[moduleId].toLowerCase())} untuk mulai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>${pendingQueue}`;
+      <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + 1}">Belum ada data. Pilih ${escapeHTML(addLabels[moduleId].toLowerCase())} untuk mulai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+  }
+
+  function serviceOfferingKindLabel(kind) {
+    return {
+      gym_activation: 'Aktivasi Gym',
+      gym_extension: 'Perpanjangan Gym',
+      pt: 'Personal Trainer',
+    }[kind] || 'Layanan';
+  }
+
+  function cashierPaymentLabel(method) {
+    return {
+      tunai: 'Tunai',
+      qris: 'QRIS',
+      gesek_tunai: 'Gesek Tunai',
+      transfer: 'Transfer',
+      kartu: 'Kartu debit',
+    }[String(method || '').toLowerCase()] || method || 'Tidak tersedia';
+  }
+
+  function serviceDurationLabel(offering) {
+    const value = Number(offering.durationValue) || 0;
+    const unit = offering.durationUnit === 'months' ? 'bulan' : 'hari';
+    const bonus = Number(offering.gymBonusMonths) > 0
+      ? ` · Bonus gym ${Number(offering.gymBonusMonths)} bulan`
+      : '';
+    return `${value} ${unit}${bonus}`;
   }
 
   function employeeAttendanceMarkup(data) {
     const rows = data.attendance.map((row) => {
       const employee = data.employees.find((entry) => String(entry.id || entry.id_user) === String(row.employeeId));
-      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || '—')}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || 'Tidak tersedia')}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
     }).join('');
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran pegawai. Waktu dibuat otomatis dan tidak dapat diubah.</p></div><div class="admin-section-actions"><button class="admin-button" type="button" data-action="open-employee-attendance">Tambah Absen Pegawai</button><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div></div><div class="admin-filter-row"><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Pegawai</th><th>Jabatan</th><th>Jam masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="6">Belum ada catatan absensi pegawai.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
 
-  function memberAttendanceMarkup(storage, rows) {
-    const users = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member');
-    const tableRows = rows.map((row) => `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${row.name} ${row.memberId} ${users.find((user) => String(user.id_user) === String(row.memberId))?.no_telepon || ""}`.toLowerCase())}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(row.name)}</td><td data-label="ID Member">${escapeHTML(row.memberId)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`).join('');
+  function memberAttendanceMarkup(data, rows) {
+    const users = data.users.filter((user) => user.role === 'member');
+    const tableRows = rows.map((row) => {
+      const member = users.find((user) => String(user.id_user) === String(row.memberId));
+      const name = row.name || member?.nama_lengkap || 'Member';
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="ID Member">${escapeHTML(row.memberId)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
+    }).join('');
     const lookupOptions = users.map((user) => `<option value="${escapeHTML(user.id_user)}" data-name="${escapeHTML(user.nama_lengkap)}" data-phone="${escapeHTML(user.no_telepon || '')}">${escapeHTML(user.nama_lengkap)} · ${escapeHTML(user.id_user)} · ${escapeHTML(user.no_telepon || 'Tanpa telepon')}</option>`).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Catatan kehadiran manual disimpan lokal. Waktu tidak dapat diedit.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Member</th><th>ID Member</th><th>Jam masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="6">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div></article><template data-member-options>${lookupOptions}</template>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Catatan kehadiran disimpan di Supabase. Waktu tidak dapat diedit.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Tanggal</th><th>Member</th><th>ID Member</th><th>Jam masuk</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="6">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
   }
 
 
-  function overviewMarkup(storage, data) {
-    const users = readAdminValue(storage, 'users', []);
-    const transactions = [...readAdminValue(storage, 'transaksi', []), ...data.transactions];
-    const todayTransactions = transactions.filter((item) => (item.date || item.tgl_transaksi || '').slice(0, 10) === localDate());
+  const DASH_ATTENDANCE_STATUSES = ['Hadir', 'Sakit', 'Izin', 'Alfa'];
+
+  function formatDateLabel(dateValue, options) {
+    const date = new Date(`${dateValue}T00:00:00`);
+    if (Number.isNaN(date.getTime())) return dateValue;
+    return new Intl.DateTimeFormat('id-ID', options).format(date);
+  }
+
+  function attendanceStatusSummary(rows = [], dateValue = localDate()) {
+    const dayRows = rows.filter((row) => businessDate(row.date) === dateValue);
+    return {
+      total: dayRows.length,
+      counts: DASH_ATTENDANCE_STATUSES.map((status) => ({
+        status,
+        total: dayRows.filter((row) => row.status === status || (status === 'Hadir' && row.status === 'Selesai')).length,
+      })),
+    };
+  }
+
+  function attendanceWeekSeries(rows = [], days = 7) {
+    return Array.from({ length: days }, (_, index) => {
+      const dateValue = localDate(index - (days - 1));
+      return {
+        date: dateValue,
+        label: formatDateLabel(dateValue, { weekday: 'short' }),
+        fullLabel: formatDateLabel(dateValue, { weekday: 'long', day: 'numeric', month: 'short' }),
+        total: rows.filter((row) => businessDate(row.date) === dateValue).length,
+      };
+    });
+  }
+
+  function todayRevenueSummary(data) {
+    const today = localDate();
+    const approved = (data.transactions || []).filter((item) => (item.status === 'disetujui' || item.status === 'Selesai')
+      && recordBusinessDate(item) === today);
+    return {
+      total: approved.reduce((sum, item) => sum + Number(item.total ?? item.total_bayar ?? 0), 0),
+      count: approved.length,
+    };
+  }
+
+  function dashboardMetricMarkup(counts) {
+    return `<div class="admin-dash-metrics">${counts.map((entry) => `<div class="admin-dash-metric admin-dash-metric--${entry.status.toLowerCase()}"><span>${escapeHTML(entry.status)}</span><strong>${entry.total}</strong></div>`).join('')}</div>`;
+  }
+
+  function dashboardChartMarkup(rows, options) {
+    const series = attendanceWeekSeries(rows);
+    const peak = Math.max(1, ...series.map((day) => day.total));
+    const weekTotal = series.reduce((sum, day) => sum + day.total, 0);
+    const points = series.map((day, index) => {
+      const x = 50 + index * 100;
+      const y = 160 - (day.total / peak) * 100;
+      return { ...day, x, y };
+    });
+    const linePoints = points.map((point) => `${point.x},${point.y}`).join(' ');
+    const plotPoints = points.map((point) => `<circle class="admin-dash-chart-point" cx="${point.x}" cy="${point.y}" r="5"></circle>`).join('');
+    const labels = points.map((point) => `<div class="admin-dash-chart-label" role="listitem" aria-label="${escapeHTML(point.fullLabel)}: ${point.total} kehadiran"><span class="admin-dash-chart-value">${point.total}</span><span class="admin-dash-chart-day">${escapeHTML(point.label)}</span></div>`).join('');
+    return `<article class="admin-surface admin-dash-chart"><div class="admin-section-heading"><div><h2>${escapeHTML(options.title)}</h2><p>${escapeHTML(options.description)}</p></div><span class="admin-count">${weekTotal} kehadiran / 7 hari</span></div><svg class="admin-dash-chart-svg" viewBox="0 0 700 210" aria-hidden="true"><line class="admin-dash-chart-grid" x1="50" y1="160" x2="650" y2="160"></line><polyline class="admin-dash-chart-line" points="${linePoints}"></polyline>${plotPoints}</svg><div class="admin-dash-chart-labels" role="list" aria-label="${escapeHTML(`${options.title} selama 7 hari`)}">${labels}</div></article>`;
+  }
+
+  function recordBusinessDate(item) {
+    return businessDate(item?.date || item?.tgl_transaksi);
+  }
+
+  function overviewMarkup(data) {
+    const users = data.users || [];
+    const transactions = data.transactions || [];
+    const today = localDate();
+    const todayTransactions = transactions.filter((item) => recordBusinessDate(item) === today);
     const revenue = transactions.filter((item) => item.status === 'disetujui' || item.status === 'Selesai').reduce((sum, item) => sum + Number(item.total ?? item.total_bayar ?? 0), 0);
-    const pending = users.filter((user) => user.role === 'member' && user.status_akun === 'menunggu').length;
-    const counts = getDashboardCounts(storage);
-    return `<div class="admin-stat-grid"><article><span>Total Member</span><strong>${users.filter((user) => user.role === 'member').length}</strong><small>Semua status akun</small></article><article><span>Transaksi Hari Ini</span><strong>${todayTransactions.length}</strong><small>Data antrean layanan dan kasir</small></article><article><span>Pendapatan Tercatat</span><strong>${formatMoney(revenue)}</strong><small>Transaksi yang sudah disetujui</small></article></div><article class="admin-surface"><div class="admin-section-heading"><div><h2>Ringkasan Operasional</h2><p>Gunakan pintasan untuk membuka pekerjaan yang perlu ditangani.</p></div><span class="admin-count">${pending} pendaftaran menunggu</span></div><div class="admin-stat-grid admin-stat-grid--operational"><article><span>Petugas</span><strong>${counts.petugas}</strong><small>Super admin dan kasir</small></article><article><span>Pegawai</span><strong>${counts.pegawai}</strong><small>Data pegawai tercatat</small></article><article><span>Petugas Absensi</span><strong>${counts.petugasAbsensi}</strong><small>Pengguna berperan kasir</small></article><article><span>Member</span><strong>${counts.member}</strong><small>Akun dengan peran member</small></article></div><div class="admin-shortcuts">${[['members', 'Validasi member'], ['transactions', 'Periksa transaksi'], ['cashier', 'Buka kasir'], ['employee-attendance', 'Catat absensi']].map(([id, label]) => `<button class="admin-shortcut" type="button" data-go-module="${id}">${label}</button>`).join('')}</div><div class="admin-overview-meta"><span>${data.employees.length} pegawai demo</span><span>${data.products.length} produk pada katalog</span><span>${data.expenses.length} catatan pengeluaran</span></div></article>`;
+    const pending = (data.serviceTransactions || []).filter((item) => item.status === 'menunggu').length;
+    const counts = getDashboardCounts(data);
+    const superAdminTotal = users.filter((user) => user.role === 'super_admin').length;
+    const employees = data.employees || [];
+    const activeEmployees = employees.filter((employee) => employee.status === 'Aktif').length;
+    const memberTotal = users.filter((user) => user.role === 'member').length;
+    const activeMembers = users.filter((user) => user.role === 'member' && user.status_akun === 'aktif').length;
+    const guardStaff = (data.staff || []).filter((account) => account.role === 'penjaga');
+    const guardRecordIds = new Set((data.guardAttendance || [])
+      .filter((row) => businessDate(row.date) === today)
+      .map((row) => row.recordId));
+    const guardPresent = guardStaff.filter((account) => guardRecordIds.has(account.staffAccountId)).length;
+    const guardTodayCount = (data.guardAttendance || []).filter((row) => businessDate(row.date) === today).length;
+    const employeeToday = attendanceStatusSummary(data.employeeAttendance);
+    const memberToday = attendanceStatusSummary(data.memberAttendance);
+    const recordedEmployeeIds = new Set((data.employeeAttendance || [])
+      .filter((row) => businessDate(row.date) === today)
+      .map((row) => row.employeeId));
+    const unrecordedEmployees = Math.max(0, employees.length - recordedEmployeeIds.size);
+    const todayRevenue = todayRevenueSummary(data);
+    const todayLabel = formatDateLabel(today, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const cards = [
+      {
+        label: 'Petugas',
+        total: counts.petugas,
+        detail: `${superAdminTotal} super admin · ${counts.petugasAbsensi} kasir`,
+      },
+      {
+        label: 'Pegawai',
+        total: counts.pegawai,
+        detail: `${activeEmployees} aktif · ${Math.max(0, employees.length - activeEmployees)} nonaktif`,
+      },
+      {
+        label: 'Petugas Absensi',
+        total: counts.petugasAbsensi,
+        detail: guardStaff.length
+          ? `${guardPresent}/${guardStaff.length} penjaga sudah absen hari ini`
+          : `${guardTodayCount} catatan absen petugas hari ini`,
+      },
+      {
+        label: 'Member',
+        total: counts.member,
+        detail: `${activeMembers} aktif · ${Math.max(0, memberTotal - activeMembers)} nonaktif`,
+      },
+    ];
+    return `<div class="admin-dash">
+      <header class="admin-dash-head">
+        <div>
+          <p class="admin-dash-kicker">Ringkasan Operasional</p>
+          <h2 class="admin-dash-title">Dashboard Operasional</h2>
+          <p class="admin-dash-date"><i class="bi bi-calendar3" aria-hidden="true"></i><time datetime="${today}">${escapeHTML(todayLabel)}</time></p>
+        </div>
+        <div class="admin-dash-actions">
+          <a class="admin-button admin-dash-action" href="dashboard.html#module=scanner" target="_blank" rel="noopener"><i class="bi bi-qr-code-scan" aria-hidden="true"></i><span>Buka Scan Absensi</span></a>
+          <button class="admin-button admin-button--quiet admin-dash-action" type="button" data-action="reload-admin-data"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i><span>Segarkan Data Supabase</span></button>
+          <span class="admin-count">${pending} transaksi menunggu</span>
+        </div>
+      </header>
+      <div class="admin-stat-grid admin-stat-grid--operational admin-dash-stats">${cards.map((card) => `<article><span>${escapeHTML(card.label)}</span><strong>${card.total}</strong><small>${escapeHTML(card.detail)}</small></article>`).join('')}</div>
+      <div class="admin-dash-split">
+        <article class="admin-surface admin-dash-attendance">
+          <div class="admin-section-heading"><div><h2>Absensi Pegawai Hari Ini</h2><p>Rekap kehadiran pegawai pada tanggal ${escapeHTML(todayLabel)}.</p></div><span class="admin-count">${employeeToday.total} catatan</span></div>
+          ${dashboardMetricMarkup(employeeToday.counts)}
+          <p class="admin-dash-footnote">${unrecordedEmployees} pegawai belum memiliki catatan absensi hari ini.</p>
+        </article>
+        <article class="admin-surface admin-dash-attendance">
+          <div class="admin-section-heading"><div><h2>Absen Member Hari Ini</h2><p>Rekap kehadiran member pada tanggal ${escapeHTML(todayLabel)}.</p></div><span class="admin-count">${memberToday.total} catatan</span></div>
+          ${dashboardMetricMarkup(memberToday.counts)}
+          <p class="admin-dash-footnote">Kunjungan yang sudah absen pulang ikut dihitung sebagai hadir.</p>
+        </article>
+      </div>
+      <div class="admin-dash-split">
+        ${dashboardChartMarkup(data.employeeAttendance, { title: 'Tingkat Kehadiran Pegawai', description: 'Jumlah kehadiran pegawai selama 7 hari terakhir.' })}
+        ${dashboardChartMarkup(data.memberAttendance, { title: 'Tingkat Kehadiran Member', description: 'Jumlah kehadiran member selama 7 hari terakhir.' })}
+      </div>
+      <article class="admin-surface admin-dash-revenue">
+        <div class="admin-section-heading"><div><h2>Total Pemasukan Hari Ini</h2><p>Pemasukan dari transaksi layanan dan kasir yang sudah disetujui.</p></div><span class="admin-count">${escapeHTML(todayLabel)}</span></div>
+        <div class="admin-dash-revenue-value">${formatMoney(todayRevenue.total)}</div>
+        <div class="admin-dash-revenue-metrics">
+          <div><span>Transaksi Hari Ini</span><strong>${todayTransactions.length}</strong><small>Layanan dan kasir</small></div>
+          <div><span>Transaksi Disetujui</span><strong>${todayRevenue.count}</strong><small>Masuk pemasukan hari ini</small></div>
+          <div><span>Pendapatan Tercatat</span><strong>${formatMoney(revenue)}</strong><small>Seluruh transaksi disetujui</small></div>
+          <div><span>Total Member</span><strong>${memberTotal}</strong><small>Semua status akun</small></div>
+        </div>
+        <div class="admin-shortcuts">${[['members', 'Data member'], ['transactions', 'Periksa transaksi'], ['cashier', 'Buka kasir'], ['employee-attendance', 'Catat absensi']].map(([id, label]) => `<button class="admin-shortcut" type="button" data-go-module="${id}">${label}</button>`).join('')}</div>
+        <div class="admin-overview-meta"><span>${employees.length} pegawai</span><span>${(data.products || []).length} produk pada katalog</span><span>${(data.expenses || []).length} catatan pengeluaran</span></div>
+      </article>
+      <p class="admin-dash-source"><i class="bi bi-database-check" aria-hidden="true"></i>Semua angka di halaman ini dibaca langsung dari database Supabase (tanpa data contoh). Tanggal mengikuti zona waktu Asia/Jakarta.</p>
+    </div>`;
   }
 
 
-  function cashierMarkup(storage, data) {
-    const available = data.products.filter((product) => product.status === 'Aktif' && Number(product.stock) > 0);
-    const users = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member' && user.status_akun === 'aktif');
-    const selected = users.map((user) => `<option value="${escapeHTML(user.id_user)}">${escapeHTML(user.nama_lengkap)}</option>`).join('');
-    const cartRows = cashierCart.map((item) => `<tr><td data-label="Produk">${escapeHTML(item.name)}</td><td data-label="Jumlah">${item.quantity}</td><td data-label="Subtotal">${formatMoney(item.price * item.quantity)}</td><td data-label="Aksi"><button class="admin-button admin-button--danger" type="button" data-action="cart-remove" data-id="${escapeHTML(item.id)}" aria-label="Hapus ${escapeHTML(item.name)}">Hapus</button></td></tr>`).join('');
+  function cashierMarkup(data) {
+    const catalog = data.products || [];
+    const products = catalog.filter((product) => (product.productType || 'product') === 'product'
+      && product.status === 'Aktif' && Number(product.stock) > 0);
+    const services = catalog.filter((product) => product.productType === 'service' && product.status === 'Aktif');
+    const showProducts = cashierFilter !== 'services';
+    const showServices = cashierFilter !== 'products';
+    const users = (data.users || []).filter((user) => user.role === 'member' && user.status_akun === 'aktif');
+    const selected = users.map((user) => `<option value="${escapeHTML(user.id_user)}"${String(user.id_user) === cashierMemberId ? ' selected' : ''}>${escapeHTML(user.nama_lengkap)}</option>`).join('');
+    const cartRows = cashierCart.map((item) => `<tr><td data-label="Item">${escapeHTML(item.name)}<small>${item.kind === 'service' ? 'Layanan Gym / PT' : 'F&B'}</small></td><td data-label="Jumlah">${item.quantity}</td><td data-label="Subtotal">${formatMoney(item.price * item.quantity)}</td><td data-label="Aksi"><button class="admin-button admin-button--danger" type="button" data-action="cart-remove" data-cart-key="${escapeHTML(item.cartKey)}" aria-label="Hapus ${escapeHTML(item.name)}">Hapus</button></td></tr>`).join('');
     const total = cashierCart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih produk untuk memasukkannya ke keranjang.</p></div></div><div class="admin-product-list">${available.map((product) => `<div class="admin-product-row"><div><strong>${escapeHTML(product.name)}</strong><small>${escapeHTML(product.category)} · Stok ${product.stock}</small></div><strong>${formatMoney(product.price)}</strong><button class="admin-button" type="button" data-action="cart-add" data-id="${escapeHTML(product.id)}">Tambah</button></div>`).join('') || '<p class="admin-empty">Tidak ada produk aktif dengan stok tersedia. Perbarui katalog produk terlebih dahulu.</p>'}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>Transaksi kasir tersimpan terpisah dari antrean pembayaran member.</p></div></div><label class="admin-field"><span>Member (opsional)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Produk</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="4">Keranjang masih kosong. Pilih produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method><option>Tunai</option><option>Transfer</option><option>Kartu debit</option></select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
+    const filters = [
+      ['all', 'Semua'],
+      ['services', 'Layanan Gym / PT'],
+      ['products', 'F&B'],
+    ].map(([filter, label]) => `<button class="admin-button${cashierFilter === filter ? '' : ' admin-button--quiet'}" type="button" data-cashier-filter="${filter}" aria-pressed="${cashierFilter === filter}">${label}</button>`).join('');
+    const productRows = showProducts ? products.map((product) => `<div class="admin-product-row"><div><strong>${escapeHTML(product.name)}</strong><small>F&amp;B · ${escapeHTML(product.category)} · Stok ${product.stock}</small></div><strong>${formatMoney(product.price)}</strong><button class="admin-button" type="button" data-action="cart-add" data-id="${escapeHTML(product.id)}">Tambah</button></div>`).join('') : '';
+    const serviceRows = showServices ? services.map((product) => `<div class="admin-product-row"><div><strong>${escapeHTML(product.name)}</strong><small>${escapeHTML(serviceOfferingKindLabel(product.serviceKind))} · ${escapeHTML(serviceDurationLabel(product))}</small></div><strong>${formatMoney(product.price)}</strong><button class="admin-button" type="button" data-action="service-cart-add" data-id="${escapeHTML(product.id)}">Tambah</button></div>`).join('') : '';
+    const emptyCatalog = !productRows && !serviceRows
+      ? `<p class="admin-empty">${cashierFilter === 'services' ? 'Belum ada layanan aktif. Tambahkan layanan di Data Produk.' : cashierFilter === 'products' ? 'Tidak ada produk F&B aktif dengan stok tersedia.' : 'Belum ada layanan aktif atau produk F&B dengan stok tersedia.'}</p>`
+      : '';
+    const paymentOptions = [
+      ['tunai', 'Tunai'],
+      ['qris', 'QRIS'],
+      ['gesek_tunai', 'Gesek Tunai'],
+    ].map(([value, label]) => `<option value="${value}"${cashierPaymentMethod === value ? ' selected' : ''}>${label}</option>`).join('');
+    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan atau produk F&amp;B. Keranjang hanya dapat berisi satu kategori transaksi.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>Transaksi kasir tersimpan terpisah dari antrean pembayaran member.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="4">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
   }
 
-  function transactionsMarkup(storage, data) {
-    const serviceRows = readAdminValue(storage, 'transaksi', []);
-    const cashierRows = data.transactions;
-    const users = readAdminValue(storage, 'users', []);
+  function transactionsMarkup(data) {
+    const serviceRows = data.serviceTransactions || [];
+    const serviceSaleRows = data.serviceSales || [];
+    const cashierRows = data.sales || [];
+    const users = data.users || [];
+    const proofButton = (path) => path
+      ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-payment-proof" data-path="${escapeHTML(path)}">Lihat bukti</button>`
+      : '';
     const rows = [
       ...serviceRows.map((item) => {
         const user = users.find((entry) => entry.id_user === item.id_user);
         const title = item.jenis_transaksi === 'pt' ? 'Personal trainer' : item.jenis_transaksi === 'gym_baru' ? 'Gym baru' : item.biaya_daftar_ulang ? 'Daftar ulang' : 'Perpanjangan gym';
-        const actions = item.status === 'menunggu' ? `<button class="admin-button" type="button" data-action="approve-transaction" data-id="${escapeHTML(item.id_transaksi)}">Setujui</button><button class="admin-button admin-button--danger" type="button" data-action="reject-transaction" data-id="${escapeHTML(item.id_transaksi)}">Tolak</button>` : '';
-        return `<tr><td data-label="Kode">${escapeHTML(item.kode_transaksi)}</td><td data-label="Jenis">${title}</td><td data-label="Pembeli">${escapeHTML(user?.nama_lengkap || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.tgl_transaksi)}</td><td data-label="Total">${formatMoney(item.total_bayar)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
+        const actions = [
+          proofButton(item.receiptPath),
+          ...(item.status === 'menunggu' ? [
+            `<button class="admin-button" type="button" data-action="approve-transaction" data-id="${escapeHTML(item.id_transaksi)}">Setujui</button>`,
+            `<button class="admin-button admin-button--danger" type="button" data-action="reject-transaction" data-id="${escapeHTML(item.id_transaksi)}">Tolak</button>`,
+          ] : []),
+          ...(item.status === 'disetujui' ? [
+            `<button class="admin-button admin-button--quiet" type="button" data-action="print-receipt" data-id="${escapeHTML(item.id_transaksi)}">Cetak struk</button>`,
+          ] : []),
+        ].join('');
+        const details = item.jenis_transaksi === 'pt'
+          ? `${escapeHTML(item.jenis_paket_pt || 'PT')} · ${Number(item.durasi_bulan) || 0} bulan`
+          : `${Number(item.durasi_bulan) || 0} bulan`;
+        return `<tr><td data-label="Kode">${escapeHTML(item.kode_transaksi)}</td><td data-label="Jenis">${title}</td><td data-label="Pembeli">${escapeHTML(user?.nama_lengkap || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.tgl_transaksi)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total_bayar)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
       }),
-      ...cashierRows.map((item) => `<tr><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">Penjualan produk</td><td data-label="Pembeli">${escapeHTML(item.customer || 'Pembeli umum')}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">Selesai</td><td data-label="Aksi"><button class="admin-button admin-button--quiet" type="button" data-action="print-receipt" data-id="${escapeHTML(item.id)}">Cetak struk</button></td></tr>`),
+      ...serviceSaleRows.map((item) => {
+        const details = (item.items || []).map((line) => `${escapeHTML(line.name)} × ${Number(line.quantity) || 0}`).join(', ');
+        return `<tr><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">Penjualan layanan · ${escapeHTML(cashierPaymentLabel(item.method))}</td><td data-label="Pembeli">${escapeHTML(item.customer || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions"></td></tr>`;
+      }),
+      ...cashierRows.map((item) => {
+        const isMemberOrder = !item.cashierId && item.status !== 'Selesai';
+        const isGuestOrder = item.guestOrder === true;
+        const paymentMethod = cashierPaymentLabel(item.method);
+        const details = item.items.map((line) => `${escapeHTML(line.name)} × ${Number(line.quantity) || 0}`).join(', ');
+        const actions = [
+          proofButton(item.receiptPath),
+          ...(item.status === 'menunggu' && isMemberOrder ? [
+            `<button class="admin-button" type="button" data-action="approve-product-order" data-id="${escapeHTML(item.id)}">Setujui</button>`,
+            `<button class="admin-button admin-button--danger" type="button" data-action="reject-product-order" data-id="${escapeHTML(item.id)}">Tolak</button>`,
+          ] : []),
+          ...(item.status === 'ditolak' && item.receiptPath ? [
+            `<button class="admin-button admin-button--danger" type="button" data-action="retry-delete-product-proof" data-id="${escapeHTML(item.id)}" data-path="${escapeHTML(item.receiptPath)}">Coba hapus bukti lagi</button>`,
+          ] : []),
+          ...(item.status === 'Selesai' ? [
+            `<button class="admin-button admin-button--quiet" type="button" data-action="print-receipt" data-id="${escapeHTML(item.id)}">Cetak struk</button>`,
+          ] : []),
+          ...(isGuestOrder && item.status === 'Selesai' && item.receiptEmailStatus === 'failed' ? [
+            `<button class="admin-button admin-button--quiet" type="button" data-action="retry-product-receipt" data-id="${escapeHTML(item.id)}">Kirim ulang struk</button>`,
+          ] : []),
+        ].join('');
+        const kind = isGuestOrder
+          ? `Pesanan produk tamu · ${escapeHTML(paymentMethod)}`
+          : isMemberOrder ? `Pesanan produk member · ${escapeHTML(paymentMethod)}`
+            : `Penjualan produk · ${escapeHTML(paymentMethod)}`;
+        const customer = isGuestOrder
+          ? `${escapeHTML(item.guestName)}<small class="admin-guest-email">${escapeHTML(item.guestEmail)}</small>`
+          : escapeHTML(item.customer || 'Pembeli umum');
+        const receiptStatus = isGuestOrder
+          ? item.receiptEmailStatus === 'sent' ? 'Email terkirim'
+            : item.receiptEmailStatus === 'failed' ? 'Pengiriman struk gagal'
+              : item.status === 'Selesai' ? 'Struk email belum dikirim' : 'Struk dikirim setelah persetujuan'
+          : '';
+        const status = `${escapeHTML(item.status)}${receiptStatus ? `<small class="admin-guest-receipt-state${item.receiptEmailStatus === 'failed' ? ' is-failed' : ''}">${receiptStatus}</small>` : ''}`;
+        return `<tr><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">${kind}</td><td data-label="Pembeli">${customer}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${status}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
+      }),
     ].join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Antrean pembayaran layanan tetap memakai data dan persetujuan aplikasi yang sudah ada.</p></div><span class="admin-count">${serviceRows.filter((item) => item.status === 'menunggu').length} menunggu validasi</span></div><label class="admin-search"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="7">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    const pending = serviceRows.filter((item) => item.status === 'menunggu').length
+      + cashierRows.filter((item) => !item.cashierId && item.status === 'menunggu').length;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><label class="admin-search"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="8">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
-  function qrMarkup(data, storage, role) {
-    assertQrModuleAccess(role ?? getApp()?.getSession?.(storage)?.role);
+  function qrMarkup(data, role) {
+    assertQrModuleAccess(role);
     const categories = Object.entries(QR_CATEGORIES);
     return `<div class="admin-qr-grid">${categories.map(([key, title]) => {
-      const sources = getQrSourceRecords(key, storage);
-      const records = getQrRecordsForRole(title, storage, role ?? getApp()?.getSession?.(storage)?.role);
+      const sources = getQrSourceRecords(key, data);
+      const records = data.qrRecords.filter((entry) => entry.categoryKey === key);
       const rows = sources.map((source) => {
         const record = records.find((entry) => entry.recordId === source.recordId);
-        return `<article class="admin-qr-record"><div class="admin-qr-record__identity"><strong>${escapeHTML(record?.name || source.name)}</strong><span>${escapeHTML(source.recordId)}</span></div>${record ? `<div class="admin-qr-code" data-qr-image data-qr-payload="${escapeHTML(record.payload)}" role="img" aria-label="Kode QR ${escapeHTML(record.name)}"></div><code>${escapeHTML(record.payload)}</code><form class="admin-qr-edit" data-qr-edit-form data-qr-id="${escapeHTML(record.id)}"><label class="admin-field"><span>Nama pada QR</span><input class="form-control" name="name" value="${escapeHTML(record.name)}" required></label><button class="admin-button admin-button--quiet" type="submit">Simpan nama</button></form><div class="admin-qr-record__actions"><button class="admin-button admin-button--quiet" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat ulang tampilan</button><button class="admin-button admin-button--danger" type="button" data-action="delete-qr-record" data-qr-id="${escapeHTML(record.id)}">Hapus QR</button></div>` : `<p class="admin-empty">QR belum dibuat untuk identitas ini.</p><button class="admin-button" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat QR</button>`}<p class="admin-qr-record__notice" data-qr-notice role="status" aria-live="polite"></p></article>`;
+        return `<article class="admin-qr-record"><div class="admin-qr-record__identity"><strong>${escapeHTML(record?.name || source.name)}</strong><span>${escapeHTML(source.recordId)}</span></div>${record ? `<div class="admin-qr-code" data-qr-image data-qr-payload="${escapeHTML(record.payload)}" role="img" aria-label="Kode QR ${escapeHTML(record.name)}"></div><code>${escapeHTML(record.payload)}</code><form class="admin-qr-edit" data-qr-edit-form data-qr-id="${escapeHTML(record.id)}"><label class="admin-field"><span>Nama pada QR</span><input class="form-control" name="name" value="${escapeHTML(record.name)}" required></label><button class="admin-button admin-button--quiet" type="submit">Simpan nama</button></form><div class="admin-qr-record__actions"><button class="admin-button admin-button--quiet" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat ulang tampilan</button><button class="admin-button admin-button--quiet" type="button" data-action="download-qr-image" data-qr-payload="${escapeHTML(record.payload)}" data-qr-name="${escapeHTML(record.name)}" data-qr-id="${escapeHTML(source.recordId)}">Unduh PNG</button><button class="admin-button admin-button--danger" type="button" data-action="delete-qr-record" data-qr-id="${escapeHTML(record.id)}">Hapus QR</button></div>` : `<p class="admin-empty">QR belum dibuat untuk identitas ini.</p><button class="admin-button" type="button" data-action="generate-qr-record" data-category="${key}" data-id="${escapeHTML(source.recordId)}">Buat QR</button>`}<p class="admin-qr-record__notice" data-qr-notice role="status" aria-live="polite"></p></article>`;
       }).join('');
       return `<section class="admin-surface admin-qr-category" data-qr-category="${key}"><div class="admin-section-heading"><div><h2>QR ${title}</h2><p>Payload identitas stabil selama record ini tidak diedit atau dihapus.</p></div><div class="admin-qr-category__actions"><button class="admin-button" type="button" data-action="generate-all-qr" data-category="${key}" ${sources.length ? '' : 'disabled'}>Generate All</button><button class="admin-button admin-button--quiet" type="button" data-action="download-qr-archive" data-category="${key}" ${records.length ? '' : 'disabled'}>Download All (.ZIP)</button></div></div><div class="admin-qr-records">${rows || '<p class="admin-empty">Belum ada identitas untuk kategori ini.</p>'}</div><p class="admin-notice" data-qr-category-notice role="status" aria-live="polite"></p></section>`;
     }).join('')}</div>`;
   }
 
-  function reportsMarkup(storage) {
+  function reportsMarkup(data) {
     const today = localTimestamp().date;
     const cards = REPORT_DEFINITIONS.map((definition) => {
-      const report = buildReport(definition.type, { date: today }, storage);
+      const isPayroll = definition.type === 'gaji';
+      const period = isPayroll ? today.slice(0, 7) : today;
+      const report = buildReport(definition.type, isPayroll ? { month: period } : { date: today }, data);
       const manualRows = definition.type === 'pencairan-akhir'
-        ? readAdminValue(storage, 'admin_report_pencairan_akhir', []).filter((row) => row.date === today) : [];
-      const manualForm = definition.type === 'pencairan-akhir' ? `<form class="admin-pencairan-form" data-pencairan-form><label class="admin-field"><span>Nama</span><input class="form-control" name="name" type="text" required></label><label class="admin-field"><span>Jumlah (Rp)</span><input class="form-control" name="amount" type="number" min="0" step="1" required></label><button class="admin-button" type="submit">Tambah baris manual</button></form><div class="admin-pencairan-rows">${manualRows.map((row) => `<div class="admin-pencairan-row"><span>${escapeHTML(row.name)}</span><strong>${formatMoney(row.amount)}</strong><button class="admin-button admin-button--danger" type="button" data-action="delete-pencairan-row" data-id="${escapeHTML(row.id)}">Hapus</button></div>`).join('') || '<p class="admin-empty">Belum ada baris pencairan manual untuk tanggal ini.</p>'}</div>` : '';
+        ? data.reportRows.filter((row) => row.date === today) : [];
+      const manualForm = definition.type === 'pencairan-akhir' ? `<form class="admin-pencairan-form" data-pencairan-form><label class="admin-field"><span>Nama</span><input class="form-control" name="name" type="text" required></label><label class="admin-field"><span>Jumlah (Rp)</span><input class="form-control" name="amount" type="number" min="0" step="1" required></label><label class="admin-field"><span>Metode bayar</span><select class="form-select" name="method"><option value="tunai">Tunai</option><option value="transfer">Transfer</option></select></label><button class="admin-button" type="submit">Tambah baris manual</button></form><div class="admin-pencairan-rows">${manualRows.map((row) => `<div class="admin-pencairan-row"><span>${escapeHTML(row.name)}</span><strong>${formatMoney(row.amount)}</strong><button class="admin-button admin-button--danger" type="button" data-action="delete-pencairan-row" data-id="${escapeHTML(row.id)}">Hapus</button></div>`).join('') || '<p class="admin-empty">Belum ada baris pencairan manual untuk tanggal ini.</p>'}</div>` : '';
       const emptyState = report.rows.length ? '' : '<p class="admin-empty">Belum ada data untuk tanggal ini. Pilih tanggal lain atau tambahkan data melalui modul terkait.</p>';
-      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${today}</p></div></div><label class="admin-field" for="report-date-${definition.type}"><span>Tanggal laporan</span><input class="form-control" id="report-date-${definition.type}" type="date" value="${today}" data-report-date="${definition.type}"></label>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
+      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${period}</p></div></div><label class="admin-field" for="report-date-${definition.type}"><span>${isPayroll ? 'Bulan laporan' : 'Tanggal laporan'}</span><input class="form-control" id="report-date-${definition.type}" type="${isPayroll ? 'month' : 'date'}" value="${period}" data-report-date="${definition.type}"></label>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-preview" data-report-type="${definition.type}">Tampilkan laporan</button><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button><button class="admin-button admin-button--quiet" type="button" data-action="report-csv" data-report-type="${definition.type}">Unduh CSV</button></div><div class="admin-report-preview" data-report-preview role="region" aria-live="polite" hidden></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
     }).join('');
     return `<div class="admin-report-grid"><header class="admin-report-intro"><h2>Generate Laporan</h2><p>Setiap jenis laporan memiliki tanggal dan keluaran sendiri. PDF memakai dialog cetak browser, DOC kompatibel dengan Microsoft Word.</p></header>${cards}</div>`;
   }
 
   function settingsMarkup(settings) {
-    const app = root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
-    const values = app?.getGymSettings ? app.getGymSettings({ getItem: (key) => key === 'admin_settings' ? JSON.stringify(settings || {}) : null }) : {
-      gymName: settings.gymName || 'MaxGym Performance', address: settings.address || '', phone: settings.phone || '',
-      email: settings.email || '', openingHours: settings.openingHours || '',
-    };
+    const values = settings || {};
     const fields = [['gymName', 'Nama gym', 'text'], ['address', 'Alamat', 'text'], ['phone', 'Telepon', 'tel'], ['email', 'Email', 'email'], ['openingHours', 'Jam operasional', 'text']];
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Pengaturan Gym</h2><p>Informasi ini dipakai bersama pada footer halaman member dan admin.</p></div></div><form class="admin-record-form" data-admin-form="settings"><div class="admin-form-grid">${fields.map((field) => fieldMarkup(field, values[field[0]], field[0] !== 'email')).join('')}</div><div class="admin-form-actions"><button class="admin-button" type="submit">Simpan pengaturan</button><button class="admin-button admin-button--quiet" type="reset">Pulihkan nilai tersimpan</button></div></form><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    const displayName = String(values.gymName || '3DGYM Performance').replace(/\bmax\s?gym\b/gi, '3DGYM');
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Pengaturan Gym</h2><p>Informasi ini dipakai bersama pada footer halaman member dan admin.</p></div></div><form class="admin-record-form" data-admin-form="settings"><div class="admin-form-grid">${fields.map((field) => fieldMarkup(field, field[0] === 'gymName' ? displayName : values[field[0]], field[0] !== 'email')).join('')}</div><div class="admin-form-actions"><button class="admin-button" type="submit">Simpan pengaturan</button><button class="admin-button admin-button--quiet" type="reset">Pulihkan nilai tersimpan</button></div></form><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
-  function attendanceScannerMarkup() {
+  function scannerRecentAttendanceMarkup(data) {
+    const employees = new Map((data.employees || []).map((employee) => [String(employee.id), employee.name]));
+    const members = new Map((data.users || [])
+      .filter((user) => user.role === 'member')
+      .map((member) => [String(member.id_user), member.nama_lengkap]));
+    const guards = new Map((data.staff || [])
+      .map((staff) => [String(staff.staffAccountId), staff.name]));
+    const today = localDate();
+    const records = [
+      ...(data.employeeAttendance || []).map((row) => ({
+        ...row, category: 'Pegawai', name: employees.get(String(row.employeeId)) || 'Pegawai',
+      })),
+      ...(data.memberAttendance || []).map((row) => ({
+        ...row, category: 'Member', name: members.get(String(row.memberId)) || 'Member',
+      })),
+      ...(data.guardAttendance || []).map((row) => ({
+        ...row, category: 'Petugas', name: guards.get(String(row.recordId)) || 'Petugas',
+      })),
+    ].filter((row) => row.date === today)
+      .sort((left, right) => `${right.date} ${right.time}`.localeCompare(`${left.date} ${left.time}`))
+      .slice(0, 8);
+
+    if (!records.length) {
+      return '<p class="admin-scanner-recent-empty">Belum ada absensi tersimpan hari ini.</p>';
+    }
+    return `<ul class="admin-scanner-recent-list" data-scanner-recent>${records.map((record) => {
+      const status = record.checkOutTime || record.status === 'Selesai' ? 'Selesai' : record.status || 'Hadir';
+      return `<li data-scanner-recent-row><div><strong>${escapeHTML(record.name)}</strong><small>${escapeHTML(record.category)} · ${escapeHTML(record.time || '')}</small></div><span>${escapeHTML(status)}</span></li>`;
+    }).join('')}</ul>`;
+  }
+
+  function attendanceScannerMarkup(data) {
     return `<div class="admin-scanner-grid">
-      <section class="admin-surface"><h2>Petunjuk pemindaian</h2><p>Pindai kode QR untuk memastikan identitas. Pilih tindakan absensi hanya setelah nama dan kategori cocok.</p><ol class="admin-scanner-tips"><li>Hubungkan scanner USB, lalu pindai ke kolom input.</li><li>Untuk kamera, muat daftar kamera, pilih perangkat, lalu mulai pemindaian.</li><li>Untuk gambar QR, pilih berkas gambar yang jelas.</li><li>Periksa identitas sebelum menekan Absen Masuk atau Absen Pulang.</li></ol></section>
-      <section class="admin-surface"><h2>Orang terdeteksi</h2><p>Identitas yang cocok akan tampil di sini. Memindai tidak mengubah data absensi.</p><p data-scanner-empty>Belum ada hasil pemindaian.</p>
-        <div class="admin-scanner-identity" data-scanner-identity hidden><dl><dt>Nama</dt><dd data-scanner-name></dd><dt>Kategori</dt><dd data-scanner-category></dd><dt>ID</dt><dd data-scanner-record-id></dd><dt>Status hari ini</dt><dd data-scanner-status></dd></dl><div class="admin-scanner-actions"><button class="admin-button" type="button" data-action="scanner-check-in" disabled>Absen Masuk</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-check-out" disabled>Absen Pulang</button></div></div>
-        <p class="admin-scanner-feedback" data-scanner-feedback role="status" aria-live="polite">Belum ada QR yang dipindai.</p></section>
-      <section class="admin-surface"><h2>Kamera dan input QR</h2><div class="admin-scanner-controls">
-        <form class="admin-scanner-control" data-scanner-payload-form><label class="admin-field"><span>Input scanner USB</span><input class="form-control" name="payload" type="text" autocomplete="off" spellcheck="false" placeholder="MAXGYM:member:ID" required></label><button class="admin-button" type="submit">Cocokkan identitas</button></form>
-        <div class="admin-scanner-control"><label class="admin-field"><span>Pilih kamera</span><select class="form-select" data-scanner-camera-select disabled><option value="">Muat daftar kamera dahulu</option></select></label><div class="admin-scanner-actions"><button class="admin-button admin-button--quiet" type="button" data-action="scanner-enumerate">Muat kamera</button><button class="admin-button" type="button" data-action="scanner-start" disabled>Mulai kamera</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-stop" disabled>Hentikan kamera</button></div><div class="admin-scanner-camera" id="admin-scanner-camera" aria-label="Pratinjau pemindaian kamera">Pratinjau kamera belum dimulai.</div></div>
-        <label class="admin-field"><span>Unggah gambar QR</span><input class="form-control" type="file" accept="image/*" data-scanner-image></label><p class="admin-scanner-note">Kamera dan gambar memakai html5-qrcode dari CDN. Scanner USB tetap dapat dipakai bila pustaka tidak tersedia.</p>
+      <section class="admin-surface admin-scanner-stage"><div><h2>Scanner absensi</h2><p>QR valid akan memilih masuk atau pulang dari catatan hari ini. Status selain hadir tidak diubah.</p></div>
+        <div class="admin-scanner-camera" id="admin-scanner-camera" aria-label="Pratinjau kamera scanner absensi">Pratinjau kamera belum dimulai.</div>
+        <p data-scanner-empty>Belum ada hasil pemindaian.</p>
+        <div class="admin-scanner-identity" data-scanner-identity hidden><dl><dt>Nama</dt><dd data-scanner-name></dd><dt>Kategori</dt><dd data-scanner-category></dd><dt>ID</dt><dd data-scanner-record-id></dd><dt>Status hari ini</dt><dd data-scanner-status></dd></dl></div>
+        <p class="admin-scanner-feedback" data-scanner-feedback role="status" aria-live="polite">Belum ada QR yang dipindai.</p>
+      </section>
+      <section class="admin-surface admin-scanner-tools"><h2>Kontrol pemindaian</h2><div class="admin-scanner-controls">
+        <form class="admin-scanner-control" data-scanner-payload-form><label class="admin-field" for="admin-scanner-hid-input"><span>Input scanner USB</span><input class="form-control" id="admin-scanner-hid-input" data-scanner-hid-input name="payload" type="text" autocomplete="off" spellcheck="false" aria-describedby="admin-scanner-hid-help" placeholder="Arahkan scanner ke sini" required></label><p class="admin-scanner-note" id="admin-scanner-hid-help">Scanner USB yang mengirim tombol Enter akan mengirim satu pemindaian. Kolom kembali fokus setelah hasil diterima.</p><button class="admin-button" type="submit">Kirim absensi</button></form>
+        <div class="admin-scanner-control"><label class="admin-field" for="admin-scanner-camera-select"><span>Pilih kamera</span><select class="form-select" id="admin-scanner-camera-select" data-scanner-camera-select disabled><option value="">Muat daftar kamera dahulu</option></select></label><div class="admin-scanner-actions"><button class="admin-button admin-button--quiet" type="button" data-action="scanner-enumerate">Muat kamera</button><button class="admin-button" type="button" data-action="scanner-start" disabled aria-controls="admin-scanner-camera">Mulai kamera</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-stop" disabled aria-controls="admin-scanner-camera">Hentikan kamera</button></div><label class="admin-scanner-mirror"><input type="checkbox" data-scanner-mirror><span>Mirror pratinjau kamera</span></label></div>
+        <label class="admin-field" for="admin-scanner-image"><span>Unggah gambar QR</span><input class="form-control" id="admin-scanner-image" type="file" accept="image/*" data-scanner-image></label><p class="admin-scanner-note">Setelah satu QR valid terbaca kamera, mulai ulang untuk memindai QR berikutnya. Kamera dan unggah gambar memakai pustaka pemindai QR; scanner USB tetap dapat digunakan tanpa kamera.</p>
       </div></section>
+      <section class="admin-surface admin-scanner-activity"><div class="admin-section-heading"><div><h2>Aktivitas absensi hari ini</h2><p>Catatan terbaru dari sistem untuk pegawai, member, dan petugas.</p></div></div>${scannerRecentAttendanceMarkup(data)}</section>
     </div>`;
   }
 
@@ -1117,47 +1771,124 @@
   }
 
   function resetAttendanceScan(container) {
-    activeAttendanceScan = null;
+    attendanceCameraDisarmed = true;
     const identityPanel = container?.querySelector?.('[data-scanner-identity]');
     const emptyState = container?.querySelector?.('[data-scanner-empty]');
     if (identityPanel) identityPanel.hidden = true;
     if (emptyState) { emptyState.hidden = false; emptyState.textContent = 'Belum ada hasil pemindaian.'; }
-    container?.querySelectorAll?.('[data-action="scanner-check-in"], [data-action="scanner-check-out"]').forEach((button) => { button.disabled = true; });
     setScannerFeedback(container, 'Belum ada QR yang dipindai.');
   }
 
-  function displayAttendanceScan(container, payload, storage) {
+  function findAdminAttendanceIdentity(decoded) {
+    if (!decoded) return null;
+    const recordId = String(decoded.recordId);
+    if (decoded.category === 'penjaga') {
+      const record = currentAdminData.staff.find((item) => String(item.staffAccountId) === recordId);
+      return record ? { category: 'penjaga', recordId, name: record.name || 'Petugas' } : null;
+    }
+    if (decoded.category === 'pegawai') {
+      const record = currentAdminData.employees.find((item) => String(item.id) === recordId);
+      return record ? { category: 'pegawai', recordId, name: record.name || 'Pegawai' } : null;
+    }
+    if (decoded.category === 'member') {
+      const record = currentAdminData.users.find((item) => item.role === 'member' && String(item.id_user) === recordId);
+      return record ? { category: 'member', recordId, name: record.nama_lengkap || 'Member' } : null;
+    }
+    return null;
+  }
+
+  function getAdminTodayAttendance(identity) {
+    if (!identity) return null;
+    const date = localTimestamp().date;
+    const rows = identity.category === 'pegawai' ? currentAdminData.employeeAttendance
+      : identity.category === 'member' ? currentAdminData.memberAttendance
+        : currentAdminData.guardAttendance;
+    const idField = identity.category === 'pegawai' ? 'employeeId'
+      : identity.category === 'member' ? 'memberId' : 'recordId';
+    return rows.find((row) => row.date === date && String(row[idField]) === identity.recordId) || null;
+  }
+
+  function displayAttendanceScan(container, payload) {
     const decoded = decodeAttendancePayload(payload);
     const identityPanel = container?.querySelector?.('[data-scanner-identity]');
     const emptyState = container?.querySelector?.('[data-scanner-empty]');
     const clearIdentity = (message) => {
-      activeAttendanceScan = null;
       if (identityPanel) identityPanel.hidden = true;
       if (emptyState) { emptyState.hidden = false; emptyState.textContent = message; }
-      container?.querySelectorAll?.('[data-action="scanner-check-in"], [data-action="scanner-check-out"]').forEach((button) => { button.disabled = true; });
       setScannerFeedback(container, message, true);
     };
-    if (!decoded) { clearIdentity('QR tidak valid. Format harus MAXGYM:<kategori>:<id> dengan kategori lowercase yang didukung.'); return null; }
-    const identity = findAttendanceIdentity(decoded, storage);
+    if (!decoded) { clearIdentity('QR tidak valid. Periksa kategori dan ID pada kode tersebut.'); return null; }
+    const identity = findAdminAttendanceIdentity(decoded);
     if (!identity) { clearIdentity('Format QR dikenali, tetapi identitas dengan kategori dan ID tersebut tidak ditemukan.'); return null; }
-    activeAttendanceScan = decoded;
     identityPanel.hidden = false;
     emptyState.hidden = true;
     container.querySelector('[data-scanner-name]').textContent = identity.name;
     container.querySelector('[data-scanner-category]').textContent = identity.category;
     container.querySelector('[data-scanner-record-id]').textContent = identity.recordId;
-    const record = getTodayScanRecord(identity, storage);
+    const record = getAdminTodayAttendance(identity);
+    const isComplete = Boolean(record?.checkOutTime) || record?.status === 'Selesai';
+    const isPresent = record?.status === 'Hadir';
     container.querySelector('[data-scanner-status]').textContent = !record ? 'Belum Absen Masuk'
-      : record.checkOutTime ? `Masuk ${record.time}, pulang ${record.checkOutTime}` : `Masuk ${record.time}, belum Absen Pulang`;
-    container.querySelector('[data-action="scanner-check-in"]').disabled = Boolean(record);
-    container.querySelector('[data-action="scanner-check-out"]').disabled = !record || Boolean(record.checkOutTime);
+      : isComplete ? `Masuk ${record.time}, pulang ${record.checkOutTime || 'selesai'}`
+        : isPresent ? `Masuk ${record.time}, belum Absen Pulang` : `Status absensi: ${record.status}`;
     const feedback = !record
-      ? 'Identitas cocok. Absen Pulang belum tersedia; catat Absen Masuk terlebih dahulu.'
-      : record.checkOutTime
+      ? 'Identitas cocok. Absensi masuk akan dicatat saat pemindaian dikonfirmasi.'
+      : isComplete
         ? 'Absensi hari ini sudah lengkap. Pemindaian ulang tidak mengubah catatan.'
-        : 'Absen Masuk hari ini sudah tercatat. Pemindaian ulang tidak membuat catatan duplikat; Absen Pulang tersedia.';
+        : isPresent
+          ? 'Absen Masuk hari ini sudah tercatat. Pemindaian berikutnya akan mencatat Absen Pulang.'
+          : `Status absensi hari ini ${record.status}; pemindaian tidak mengubah status tersebut.`;
     setScannerFeedback(container, feedback);
     return identity;
+  }
+
+  async function recordAttendanceScan(container, payload, options = {}) {
+    if (options.fromCamera && attendanceCameraDisarmed) return null;
+    if (attendanceScanInProgress) return null;
+    const identity = displayAttendanceScan(container, payload);
+    if (!identity) return null;
+    if (options.fromCamera) {
+      attendanceCameraDisarmed = true;
+      void stopActiveAttendanceCamera(container);
+    }
+
+    attendanceScanInProgress = true;
+    setScannerFeedback(container, 'Mencatat absensi...');
+    let result;
+    try {
+      result = unwrapAdminResult(await adminDataAccess().scanAttendance({
+        category: identity.category,
+        recordId: identity.recordId,
+        attendanceType: 'gym',
+      }));
+      if (!result || !['check_in', 'check_out', 'no_op'].includes(result.action)) {
+        throw new Error('Sistem tidak mengembalikan hasil absensi yang dikenal.');
+      }
+    } catch (error) {
+      setScannerFeedback(container, error.message || 'Absensi gagal disimpan.', true);
+      attendanceScanInProgress = false;
+      return null;
+    }
+
+    const successMessage = result.action === 'check_in'
+      ? 'Absen masuk berhasil disimpan.'
+      : result.action === 'check_out'
+        ? 'Absen pulang berhasil disimpan.'
+        : result.check_out || result.status === 'Selesai'
+          ? 'Absensi hari ini sudah lengkap. Tidak ada perubahan.'
+          : 'Status absensi hari ini tidak diubah.';
+    try {
+      await options.refresh?.();
+      const scannerContent = options.document?.querySelector?.('[data-admin-module-panel="scanner"] [data-admin-content]')
+        || container;
+      displayAttendanceScan(scannerContent, payload);
+      setScannerFeedback(scannerContent, successMessage);
+    } catch (error) {
+      setScannerFeedback(container, `${successMessage} Namun, status terbaru gagal dimuat: ${error.message}`, true);
+    } finally {
+      attendanceScanInProgress = false;
+    }
+    return result;
   }
 
   function html5QrCodeError() {
@@ -1172,6 +1903,7 @@
   }
 
   async function stopActiveAttendanceCamera(container) {
+    attendanceCameraDisarmed = true;
     const scanner = activeHtml5QrCode;
     activeHtml5QrCode = null;
     if (scanner) {
@@ -1186,14 +1918,23 @@
   }
 
   async function enumerateAttendanceCameras(container) {
-    if (typeof root.Html5Qrcode !== 'function' || typeof root.Html5Qrcode.getCameras !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    if (typeof root.Html5Qrcode !== 'function') {
+      try { await loadOptionalScript('scanner'); } catch { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    }
+    if (typeof root.Html5Qrcode.getCameras !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
     setScannerFeedback(container, 'Memuat daftar kamera...');
     try {
       const cameras = await root.Html5Qrcode.getCameras();
       const select = container.querySelector('[data-scanner-camera-select]');
       select.replaceChildren();
       const ownerDocument = container.ownerDocument || root.document;
-      cameras.forEach((camera, index) => {
+      const indexedCameras = cameras.map((camera, index) => ({ camera, index }));
+      const isRearFacing = ({ camera }) => /(?:back|rear|environment|belakang)/i.test(camera.label || '');
+      const rearCameras = indexedCameras.filter(isRearFacing);
+      const orderedCameras = rearCameras.length
+        ? [...rearCameras, ...indexedCameras.filter((entry) => !isRearFacing(entry))]
+        : indexedCameras;
+      orderedCameras.forEach(({ camera, index }) => {
         const option = ownerDocument.createElement('option');
         option.value = camera.id;
         option.textContent = camera.label || `Kamera ${index + 1}`;
@@ -1205,9 +1946,11 @@
     } catch (error) { setScannerFeedback(container, cameraPermissionError(error), true); }
   }
 
-  async function startAttendanceCamera(container, storage) {
-    displayAttendanceScan(container, '', storage);
-    if (typeof root.Html5Qrcode !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+  async function startAttendanceCamera(container, onScan) {
+    resetAttendanceScan(container);
+    if (typeof root.Html5Qrcode !== 'function') {
+      try { await loadOptionalScript('scanner'); } catch { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    }
     const cameraId = container.querySelector('[data-scanner-camera-select]')?.value;
     if (!cameraId) { setScannerFeedback(container, 'Muat daftar kamera dan pilih perangkat terlebih dahulu.', true); return; }
     await stopActiveAttendanceCamera();
@@ -1215,28 +1958,34 @@
     try {
       const scanner = new root.Html5Qrcode('admin-scanner-camera');
       activeHtml5QrCode = scanner;
-      await scanner.start(cameraId, { fps: 10, qrbox: { width: 220, height: 180 } }, (text) => displayAttendanceScan(container, text, storage), () => {});
+      attendanceCameraDisarmed = false;
+      await scanner.start(cameraId, { fps: 10, qrbox: { width: 220, height: 180 } }, (text) => {
+        void onScan(container, text, { fromCamera: true });
+      }, () => {});
       container.querySelector('[data-action="scanner-start"]').disabled = true;
       container.querySelector('[data-action="scanner-stop"]').disabled = false;
-      setScannerFeedback(container, 'Kamera aktif. Hasil pindai hanya menampilkan identitas.');
+      setScannerFeedback(container, 'Kamera aktif. Satu hasil QR valid akan dicatat otomatis.');
     } catch (error) {
+      attendanceCameraDisarmed = true;
       await stopActiveAttendanceCamera();
       setScannerFeedback(container, cameraPermissionError(error), true);
     }
   }
 
-  async function decodeAttendanceImage(file, container, storage) {
+  async function decodeAttendanceImage(file, container, onScan) {
     if (!file) return;
-    displayAttendanceScan(container, '', storage);
-    if (typeof root.Html5Qrcode !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    resetAttendanceScan(container);
+    if (typeof root.Html5Qrcode !== 'function') {
+      try { await loadOptionalScript('scanner'); } catch { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    }
     await stopActiveAttendanceCamera();
     setScannerFeedback(container, 'Membaca gambar QR...');
     let scanner;
     try {
       scanner = new root.Html5Qrcode('admin-scanner-camera');
-      displayAttendanceScan(container, await scanner.scanFile(file, true), storage);
+      await onScan(container, await scanner.scanFile(file, true));
     } catch {
-      displayAttendanceScan(container, '', storage);
+      resetAttendanceScan(container);
       setScannerFeedback(container, 'Gambar tidak dapat dibaca sebagai QR. Pilih gambar QR yang jelas lalu coba lagi.', true);
     }
     finally { try { await scanner?.clear?.(); } catch { /* Image scanning already releases its preview. */ } }
@@ -1245,24 +1994,25 @@
   function renderAdminModule(moduleId, options = {}) {
     if (!isValidAdminModule(moduleId)) return '';
     if (options.role && !canAccessAdminModule(options.role, moduleId)) return '';
-    const storage = options.storage || root.localStorage;
-    if (!storage) return '';
-    const data = buildDummyAdminData(storage);
+    const data = options.data || readAdminData();
     let html = '';
-    if (moduleId === 'overview') html = overviewMarkup(storage, data);
+    if (adminWorkspaceError) {
+      html = `<article class="admin-surface"><p class="admin-notice admin-notice--error" role="alert">${escapeHTML(adminWorkspaceError)}</p><button class="admin-button" type="button" data-action="reload-admin-data">Coba lagi</button></article>`;
+    } else if (moduleId === 'overview' || moduleId === 'dashboard') html = overviewMarkup(data);
     else if (moduleId === 'employee-attendance') html = employeeAttendanceMarkup({ employees: data.employees, attendance: data.employeeAttendance });
-    else if (moduleId === 'scanner') html = attendanceScannerMarkup();
-    else if (moduleId === 'member-attendance') html = memberAttendanceMarkup(storage, data.memberAttendance);
-    else if (RECORD_MODULES[moduleId]) html = recordModuleMarkup(moduleId, storage);
-    else if (moduleId === 'cashier') html = cashierMarkup(storage, data);
-    else if (moduleId === 'transactions') html = transactionsMarkup(storage, data);
-    else if (moduleId === 'qr') html = qrMarkup(data, storage, options.role);
-    else if (moduleId === 'reports') html = reportsMarkup(storage, data);
+    else if (moduleId === 'scanner') html = attendanceScannerMarkup(data);
+    else if (moduleId === 'member-attendance') html = memberAttendanceMarkup(data, data.memberAttendance);
+    else if (RECORD_MODULES[moduleId]) html = recordModuleMarkup(moduleId, data, options.role);
+    else if (moduleId === 'cashier') html = cashierMarkup(data);
+    else if (moduleId === 'transactions') html = transactionsMarkup(data);
+    else if (moduleId === 'qr') html = qrMarkup(data, options.role);
+    else if (moduleId === 'reports') html = reportsMarkup(data);
     else if (moduleId === 'settings') html = settingsMarkup(data.settings);
     const doc = options.document || root.document;
     const panel = doc?.querySelector?.(`[data-admin-module-panel="${moduleId}"] [data-admin-content]`);
     if (panel) {
       panel.innerHTML = html;
+      if (moduleId === 'scanner') panel.querySelector?.('[data-scanner-hid-input]')?.focus?.();
       if (moduleId === 'qr') renderQrPreviews(panel, doc);
       if (moduleId === 'reports') {
         const intro = panel.querySelector('.admin-report-intro');
@@ -1290,6 +2040,174 @@
     if (notice) notice.textContent = message;
   }
 
+  async function deleteRejectedProductProof(orderId, path, dataAccess = adminDataAccess()) {
+    if (!path) throw new Error('Path bukti pesanan tidak tersedia.');
+    unwrapAdminResult(await dataAccess.removePaymentProof(path));
+    return unwrapAdminResult(await dataAccess.clearRejectedOrderProof(orderId));
+  }
+
+  async function openPaymentProof(path, dataAccess = adminDataAccess(), doc = root.document) {
+    if (!path) throw new Error('Path bukti pembayaran tidak tersedia.');
+    const result = unwrapAdminResult(await dataAccess.createPaymentProofUrl(path));
+    if (!result?.url) throw new Error('URL bukti pembayaran tidak tersedia.');
+    if (!doc?.createElement) throw new Error('Jendela bukti pembayaran tidak tersedia.');
+    const link = doc.createElement('a');
+    link.href = result.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+    return result.url;
+  }
+
+  function unwrapAdminResult(result) {
+    if (!result) throw new Error('Supabase tidak mengembalikan hasil operasi.');
+    if (result.error) throw result.error;
+    return result.data;
+  }
+
+  function adminDataAccess() {
+    if (!root.MaxGymData) throw new Error('Layanan Supabase belum tersedia.');
+    return root.MaxGymData;
+  }
+
+  async function saveAdminRecord(moduleId, values) {
+    const dataAccess = adminDataAccess();
+    const id = values.id || null;
+    const save = (table, payload, idColumn = 'id') => id
+      ? dataAccess.updateAdminRecord(table, id, payload, idColumn)
+      : dataAccess.insertAdminRecord(table, payload);
+    if (moduleId === 'settings') {
+      return unwrapAdminResult(await dataAccess.saveGymSettings(values));
+    }
+    if (moduleId === 'staff') {
+      const payload = {
+        id,
+        full_name: values.name,
+        email: values.email,
+        role: values.role,
+        status: values.status,
+        password: values.password || undefined,
+      };
+      return unwrapAdminResult(await dataAccess.saveStaffAccount(payload));
+    }
+    if (moduleId === 'products' && values.productType === 'service') {
+      const name = String(values.name || '').trim();
+      const price = Number(values.price);
+      const durationValue = Number(values.durationValue);
+      const gymBonusMonths = Number(values.gymBonusMonths);
+      if (!name || !Number.isFinite(price) || price < 0
+        || !Number.isInteger(durationValue) || durationValue < 1
+        || !Number.isInteger(gymBonusMonths) || gymBonusMonths < 0
+        || !['gym_activation', 'gym_extension', 'pt'].includes(values.kind)
+        || !['days', 'months'].includes(values.durationUnit)) {
+        throw new Error('Lengkapi nama, harga, durasi, dan bonus layanan dengan nilai yang valid.');
+      }
+      if (values.kind !== 'pt' && gymBonusMonths > 0) {
+        throw new Error('Bonus masa Gym hanya dapat diisi untuk layanan Personal Trainer.');
+      }
+      const input = {
+        name,
+        kind: values.kind,
+        description: String(values.description || '').trim(),
+        memberEffect: String(values.memberEffect || '').trim(),
+        price,
+        durationValue,
+        durationUnit: values.durationUnit,
+        gymBonusMonths,
+        isActive: values.status === 'Aktif',
+      };
+      return unwrapAdminResult(await (id
+        ? dataAccess.updateServiceProduct(id, input)
+        : dataAccess.createServiceProduct(input)));
+    }
+
+    const tables = {
+      employees: ['employees', {
+        full_name: values.name,
+        job_title: values.title,
+        department: values.department || '',
+        phone: values.phone || '',
+        status: values.status,
+      }],
+      members: ['user_profiles', {
+        full_name: values.nama_lengkap,
+        phone: values.no_telepon || '',
+        address: values.alamat || '',
+      }, 'id'],
+      products: ['products', {
+        name: values.name,
+        category: values.category,
+        unit_price: Number(values.price),
+        stock: Number(values.stock),
+        status: values.status,
+      }],
+      expenses: ['expenses', {
+        expense_date: values.date,
+        category: values.category,
+        description: values.description,
+        amount: Number(values.amount),
+        payment_method: String(values.method).toLowerCase(),
+      }],
+      payroll: ['payroll', {
+        employee_id: values.employeeId,
+        period: `${values.period}-01`,
+        base_amount: Number(values.base),
+        bonus_amount: Number(values.bonus || 0),
+        status: values.status,
+        paid_at: values.status === 'Dibayar' ? new Date().toISOString() : null,
+      }],
+    };
+    const mapping = tables[moduleId];
+    if (!mapping) throw new Error('Form admin tidak memiliki pemetaan Supabase.');
+    const [table, payload, idColumn] = mapping;
+    return unwrapAdminResult(await save(table, payload, idColumn || 'id'));
+  }
+
+  async function deleteAdminRecord(moduleId, id) {
+    const tables = {
+      employees: 'employees',
+      products: 'products',
+      expenses: 'expenses',
+      payroll: 'payroll',
+    };
+    const table = tables[moduleId];
+    if (!table) throw new Error('Data ini tidak dapat dihapus langsung.');
+    unwrapAdminResult(await adminDataAccess().deleteAdminRecord(table, id));
+  }
+
+  async function refreshAdminWorkspace(options, session, app, moduleId) {
+    const doc = options.document || root.document;
+    const activeModule = moduleId || doc.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel;
+    if (activeModule) setAdminModuleLoading(doc, activeModule, true);
+    try {
+      await reloadAdminData();
+    } catch (error) {
+      adminWorkspaceError = error?.message || 'Data admin gagal dimuat dari Supabase.';
+      if (activeModule) renderAdminModule(activeModule, { document: doc, role: session?.role });
+      if (activeModule) setAdminModuleLoading(doc, activeModule, false);
+      throw error;
+    }
+    populateAdminLookups(doc);
+    app?.renderGymFooters?.({ document: doc, settings: currentAdminData.settings });
+    if (activeModule) renderAdminModule(activeModule, { document: doc, role: session?.role });
+    if (activeModule) setAdminModuleLoading(doc, activeModule, false);
+    return currentAdminData;
+  }
+
+  function populateAdminLookups(doc) {
+    const employeeSelect = doc?.querySelector?.('[data-employee-attendance-select]');
+    if (employeeSelect) {
+      employeeSelect.innerHTML = currentAdminData.employees.map((employee) =>
+        `<option value="${escapeHTML(employee.id)}">${escapeHTML(employee.name)} · ${escapeHTML(employee.title || 'Jabatan belum dicatat')}</option>`).join('');
+    }
+    const memberSelect = doc?.querySelector?.('[data-member-attendance-select]');
+    if (memberSelect) {
+      const members = currentAdminData.users.filter((user) => user.role === 'member' && user.status_akun === 'aktif');
+      memberSelect.innerHTML = members.map((member) =>
+        `<option value="${escapeHTML(member.id_user)}">${escapeHTML(member.nama_lengkap)} · ${escapeHTML(member.id_user)} · ${escapeHTML(member.no_telepon || 'Tanpa telepon')}</option>`).join('');
+    }
+  }
+
   function applyTableFilters(container) {
     const search = container.querySelector('[data-table-search]')?.value?.trim().toLowerCase() || '';
     container.querySelectorAll('[data-record-row]').forEach((row) => {
@@ -1313,25 +2231,53 @@
   function bindAdminContent(options, app, session, storage, main) {
     if (!main?.addEventListener || main.dataset.adminBound === 'true') return;
     main.dataset.adminBound = 'true';
+    const pendingAdminSubmissions = new WeakSet();
+    const pendingFilterTimers = new WeakMap();
+    let pendingMemberImportRows = [];
+    let pendingMemberImportErrors = [];
     const createMemberForm = (options.document || root.document).querySelector('#create-member-form');
     if (createMemberForm && createMemberForm.dataset.adminCreateBound !== 'true') {
       createMemberForm.dataset.adminCreateBound = 'true';
-      createMemberForm.addEventListener('submit', (event) => {
+      createMemberForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'members')) return;
         const data = valuesFromForm(createMemberForm);
         const message = (options.document || root.document).querySelector('#create-member-message');
         try {
-          (app?.createMemberByCashier ? app : root.MaxGymApp)?.createMemberByCashier?.(data, session, storage);
+          const createdMember = unwrapAdminResult(await adminDataAccess().createCashierMember(data));
+          await renderActive('members');
+          let qrRecord = null;
+          let qrError = null;
+          try {
+            const source = getQrSourceRecords('member', currentAdminData)
+              .find((record) => record.recordId === String(createdMember?.id || ''));
+            if (!source) throw new Error('Data member tersimpan, tetapi identitas QR tidak ditemukan.');
+            qrRecord = await ensureQrRecord('member', source, session);
+          } catch (error) {
+            qrError = error;
+          }
           createMemberForm.reset();
           if (message) { message.className = 'form-message'; message.textContent = ''; }
-          renderActive('members');
           (options.document || root.document).querySelector('#create-member-modal [data-bs-dismiss="modal"]')?.click();
           const notice = (options.document || root.document).querySelector('#admin-global-notice');
           if (notice) {
             notice.hidden = false;
-            notice.className = 'admin-notice alert alert-success';
-            notice.textContent = 'Member berhasil didaftarkan dan sudah dapat login.';
+            notice.className = qrError ? 'admin-notice admin-notice--error' : 'admin-notice alert alert-success';
+            notice.textContent = qrError
+              ? `Member berhasil didaftarkan, tetapi QR otomatis gagal dibuat: ${qrError.message}`
+              : 'Member berhasil didaftarkan dan sudah dapat login.';
+          }
+          if (qrRecord) {
+            try {
+              const trigger = Array.from((options.document || root.document).querySelectorAll('[data-action="show-qr-record"]'))
+                .find((button) => button.dataset.module === 'members' && button.dataset.id === qrRecord.recordId);
+              openQrViewerModal(qrRecord, { document: options.document || root.document, role: session?.role, moduleId: 'members', trigger });
+            } catch (error) {
+              if (notice) {
+                notice.className = 'admin-notice admin-notice--error';
+                notice.textContent = `Member berhasil didaftarkan, tetapi QR tidak dapat ditampilkan: ${error.message}`;
+              }
+            }
           }
         } catch (error) {
           if (message) { message.className = 'form-message alert alert-danger'; message.textContent = error.message; }
@@ -1339,79 +2285,233 @@
       });
     }
     const doc = options.document || root.document;
-    const employeeSelect = doc.querySelector('[data-employee-attendance-select]');
-    if (employeeSelect) {
-      const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
-      employeeSelect.innerHTML = employees.map((employee) => `<option value="${escapeHTML(employee.id || employee.id_user)}">${escapeHTML(employee.name || employee.nama_lengkap)} · ${escapeHTML(employee.title || employee.jabatan || 'Jabatan belum dicatat')}</option>`).join('');
-    }
-    const memberSelect = doc.querySelector('[data-member-attendance-select]');
-    if (memberSelect) {
-      const members = readAdminValue(storage, 'users', []).filter((user) => user.role === 'member');
-      memberSelect.innerHTML = members.map((member) => `<option value="${escapeHTML(member.id_user)}">${escapeHTML(member.nama_lengkap)} · ${escapeHTML(member.id_user)} · ${escapeHTML(member.no_telepon || 'Tanpa telepon')}</option>`).join('');
-    }
+    populateAdminLookups(doc);
     const employeeForm = doc.querySelector('#employee-attendance-form');
     if (employeeForm && employeeForm.dataset.adminBound !== 'true') {
       employeeForm.dataset.adminBound = 'true';
-      employeeForm.addEventListener('submit', (event) => {
+      employeeForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'employee-attendance')) return;
         const values = valuesFromForm(employeeForm);
         try {
-          saveEmployeeAttendance(values, storage);
+          const dataAccess = adminDataAccess();
+          const result = values.id
+            ? await dataAccess.updateManualAttendance({ attendanceId: values.id, category: 'pegawai', status: values.status === 'Alfa' ? 'Alpa' : values.status })
+            : await dataAccess.recordManualAttendance({ category: 'pegawai', recordId: values.employeeId, status: values.status === 'Alfa' ? 'Alpa' : values.status });
+          unwrapAdminResult(result);
           employeeForm.reset();
           employeeForm.elements.namedItem('id').value = '';
           doc.querySelector('#employee-attendance-modal-title').textContent = 'Tambah Absen Pegawai';
           closeAdminModal();
-          renderActive('employee-attendance');
+          await renderActive('employee-attendance');
         } catch (error) { setNotice(doc.querySelector('#employee-attendance-modal'), error.message); }
       });
     }
     const memberForm = doc.querySelector('#member-attendance-form');
     if (memberForm && memberForm.dataset.adminBound !== 'true') {
       memberForm.dataset.adminBound = 'true';
-      memberForm.addEventListener('submit', (event) => {
+      memberForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'member-attendance')) return;
         const values = valuesFromForm(memberForm);
-        const member = readAdminValue(storage, 'users', []).find((user) => user.id_user === values.memberId);
         try {
-          saveMemberAttendance({ id: values.id, memberId: values.memberId, name: member?.nama_lengkap || values.memberName, status: values.status || 'Hadir' }, storage);
+          const dataAccess = adminDataAccess();
+          const result = values.id
+            ? await dataAccess.updateManualAttendance({ attendanceId: values.id, category: 'member', status: values.status === 'Alfa' ? 'Alpa' : values.status })
+            : await dataAccess.recordManualAttendance({ category: 'member', recordId: values.memberId, status: values.status === 'Alfa' ? 'Alpa' : (values.status || 'Hadir') });
+          unwrapAdminResult(result);
           memberForm.reset();
           memberForm.elements.namedItem('id').value = '';
           doc.querySelector('#member-attendance-modal-title').textContent = 'Tambah Absen Member';
           closeAdminModal();
-          renderActive('member-attendance');
+          await renderActive('member-attendance');
         } catch (error) { setNotice(doc.querySelector('#member-attendance-modal'), error.message); }
       });
     }
 
-    const renderActive = (moduleId) => renderAdminModule(moduleId, { storage, document: options.document || root.document });
+    const renderActive = (moduleId) => refreshAdminWorkspace(options, session, app, moduleId);
+    const handleAttendanceScan = (container, payload, scanOptions = {}) => recordAttendanceScan(
+      container,
+      payload,
+      {
+        ...scanOptions,
+        refresh: () => renderActive('scanner'),
+        document: doc,
+      },
+    );
+    const clearPendingMemberImport = () => {
+      pendingMemberImportRows.forEach((row) => { row.password = ''; });
+      pendingMemberImportRows = [];
+      pendingMemberImportErrors = [];
+    };
 
     main.addEventListener('input', (event) => {
       const container = event.target.closest?.('[data-admin-content]');
-      if (container && (event.target.matches?.('[data-table-search], [data-member-attendance-search]'))) applyTableFilters(container);
+      if (container && event.target.matches?.('[data-table-search], [data-member-attendance-search]')) {
+        const previousTimer = pendingFilterTimers.get(container);
+        if (previousTimer) (root.clearTimeout || clearTimeout)(previousTimer);
+        pendingFilterTimers.set(container, (root.setTimeout || setTimeout)(() => applyTableFilters(container), 150));
+      }
     });
     main.addEventListener('change', async (event) => {
       const container = event.target.closest?.('[data-admin-content]');
       if (!container) return;
+      if (event.target.matches?.('[data-scanner-mirror]')) {
+        container.querySelector('#admin-scanner-camera')?.classList.toggle('is-mirrored', Boolean(event.target.checked));
+        return;
+      }
+      if (event.target.matches?.('[data-cashier-member]')) {
+        cashierMemberId = event.target.value || '';
+        return;
+      }
+      if (event.target.matches?.('[data-cashier-method]')) {
+        cashierPaymentMethod = event.target.value || 'tunai';
+        return;
+      }
+      if (event.target.matches?.('[data-member-import-file]')) {
+        clearPendingMemberImport();
+        const preview = container.querySelector('[data-member-import-preview]');
+        const results = container.querySelector('[data-member-import-results]');
+        const submitButton = container.querySelector('[data-member-import-submit]');
+        if (preview) { preview.hidden = true; preview.innerHTML = ''; }
+        if (results) {
+          results.className = 'admin-member-import__results';
+          results.setAttribute?.('role', 'status');
+          results.textContent = '';
+        }
+        if (submitButton) submitButton.disabled = true;
+        const file = event.target.files?.[0];
+        if (!file) return;
+        try {
+          const parser = root.MaxGymMemberImport?.parseMemberCsv;
+          if (typeof parser !== 'function') throw new Error('Parser CSV tidak tersedia. Muat ulang halaman admin.');
+          if (typeof file.text !== 'function') throw new Error('File CSV tidak dapat dibaca di browser ini.');
+          const parsed = parser(await file.text());
+          pendingMemberImportRows = parsed.rows;
+          pendingMemberImportErrors = parsed.errors;
+          if (preview) {
+            preview.innerHTML = memberImportPreviewMarkup(parsed);
+            preview.hidden = false;
+          }
+          if (submitButton) {
+            submitButton.disabled = parsed.rows.length === 0;
+            submitButton.textContent = parsed.rows.length
+              ? `Impor ${parsed.rows.length} baris valid`
+              : 'Impor baris valid';
+          }
+        } catch (error) {
+          if (results) {
+            results.className = 'admin-member-import__results admin-notice admin-notice--error';
+            results.setAttribute?.('role', 'alert');
+            results.textContent = error.message || 'File CSV tidak dapat dibaca.';
+          }
+        }
+        return;
+      }
       if (event.target.matches?.('[data-scanner-image]')) {
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'scanner')) return;
-        await decodeAttendanceImage(event.target.files?.[0], container, storage);
+        await decodeAttendanceImage(event.target.files?.[0], container, handleAttendanceScan);
         event.target.value = '';
         return;
       }
       if (event.target.matches?.('[data-attendance-date], [data-attendance-status]')) applyTableFilters(container);
     });
-    main.addEventListener('submit', (event) => {
+    main.addEventListener('submit', async (event) => {
+      const memberImportForm = event.target.closest?.('[data-member-import-form]');
+      if (memberImportForm?.matches?.('[data-member-import-form]')) {
+        event.preventDefault();
+        if (!['kasir', 'super_admin'].includes(normalizeAdminRole(session?.role))) return;
+        if (pendingAdminSubmissions.has(memberImportForm)) return;
+        const container = memberImportForm.closest('[data-admin-content]');
+        const results = container?.querySelector('[data-member-import-results]');
+        if (!pendingMemberImportRows.length) {
+          if (results) {
+            results.className = 'admin-member-import__results admin-notice admin-notice--error';
+            results.setAttribute?.('role', 'alert');
+            results.textContent = 'Pilih file CSV dengan minimal satu baris valid sebelum mengimpor.';
+          }
+          return;
+        }
+
+        pendingAdminSubmissions.add(memberImportForm);
+        memberImportForm.setAttribute?.('aria-busy', 'true');
+        const importRows = pendingMemberImportRows.map((row) => ({ ...row }));
+        const submitButton = memberImportForm.querySelector?.('[data-member-import-submit]');
+        const cancelButton = memberImportForm.querySelector?.('[data-action="cancel-member-import"]');
+        const fileInput = memberImportForm.querySelector?.('[data-member-import-file]');
+        if (submitButton) {
+          submitButton.disabled = true;
+          submitButton.textContent = 'Mengimpor...';
+        }
+        if (cancelButton) cancelButton.disabled = true;
+        if (fileInput) fileInput.disabled = true;
+        if (results) {
+          results.className = 'admin-member-import__results';
+          results.setAttribute?.('role', 'status');
+          results.textContent = 'Mengimpor member dan menyiapkan QR. Jangan tutup halaman sampai proses selesai.';
+        }
+        try {
+          const outcomes = unwrapAdminResult(await adminDataAccess().importMembers(importRows));
+          if (!Array.isArray(outcomes)) throw new Error('API impor tidak mengembalikan hasil per baris.');
+          const rowByNumber = new Map(importRows.map((row) => [row.rowNumber, row]));
+          for (const outcome of outcomes) {
+            if (outcome.status !== 'success') continue;
+            const row = rowByNumber.get(outcome.rowNumber);
+            try {
+              await ensureQrRecord('member', {
+                recordId: String(outcome.memberId || ''),
+                name: row?.nama_lengkap || 'Member',
+              }, session);
+            } catch (error) {
+              outcome.qrError = error.message || 'QR tidak dapat dibuat.';
+            }
+          }
+
+          const finalResults = [
+            ...pendingMemberImportErrors.map((error) => ({ ...error, status: 'failed' })),
+            ...outcomes,
+          ];
+          try {
+            await renderActive('members');
+          } catch (error) {
+            const memberContent = doc.querySelector('[data-admin-module-panel="members"] [data-admin-content]');
+            setNotice(memberContent, `Impor selesai, tetapi daftar member gagal dimuat ulang: ${error.message}`);
+          }
+          const refreshedResults = doc.querySelector('[data-admin-module-panel="members"] [data-admin-content] [data-member-import-results]');
+          if (refreshedResults) {
+            refreshedResults.className = 'admin-member-import__results';
+            refreshedResults.setAttribute?.('role', 'status');
+            refreshedResults.innerHTML = memberImportResultsMarkup(finalResults);
+          }
+        } catch (error) {
+          const currentResults = doc.querySelector('[data-admin-module-panel="members"] [data-admin-content] [data-member-import-results]');
+          if (currentResults) {
+            currentResults.className = 'admin-member-import__results admin-notice admin-notice--error';
+            currentResults.setAttribute?.('role', 'alert');
+            currentResults.textContent = `Impor tidak memperoleh hasil: ${error.message} Periksa daftar member sebelum mengulang.`;
+          }
+        } finally {
+          importRows.forEach((row) => { row.password = ''; });
+          clearPendingMemberImport();
+          if (fileInput) fileInput.value = '';
+          if (fileInput) fileInput.disabled = false;
+          memberImportForm.removeAttribute?.('aria-busy');
+          pendingAdminSubmissions.delete(memberImportForm);
+        }
+        return;
+      }
       const scannerForm = event.target.closest?.('[data-scanner-payload-form]');
       if (scannerForm?.matches?.('[data-scanner-payload-form]')) {
         event.preventDefault();
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'scanner')) return;
         const container = scannerForm.closest('[data-admin-content]');
         const input = scannerForm.elements.namedItem('payload');
-        displayAttendanceScan(container, input.value, storage);
+        const payload = input.value;
         input.value = '';
-        input.focus();
+        await handleAttendanceScan(container, payload);
+        const currentInput = container.querySelector('[data-scanner-hid-input]') || input;
+        currentInput.value = '';
+        currentInput.focus();
         return;
       }
       const form = event.target.closest?.('[data-admin-form]');
@@ -1420,45 +2520,64 @@
       const moduleId = form.dataset.adminForm;
       if (moduleId && !canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       const values = valuesFromForm(form);
-      if (moduleId === 'settings') {
-        const settings = readAdminValue(storage, ADMIN_STORAGE_KEYS.settings, {});
-        Object.assign(settings, values);
-        writeAdminValue(storage, ADMIN_STORAGE_KEYS.settings, settings);
-        app?.renderGymFooters?.({ document: options.document || root.document, storage });
-        renderActive(moduleId);
-        return;
+      if (moduleId === 'members' && !values.id) return;
+      if (pendingAdminSubmissions.has(form)) return;
+      pendingAdminSubmissions.add(form);
+      const submitButton = form.querySelector?.('button[type="submit"], input[type="submit"]');
+      const previousButtonText = submitButton?.textContent;
+      const previousButtonDisabled = submitButton?.disabled;
+      form.setAttribute?.('aria-busy', 'true');
+      if (submitButton) {
+        submitButton.disabled = true;
+        submitButton.textContent = 'Menyimpan...';
       }
-      if (moduleId === 'members' && !values.id) {
-        setNotice(form.closest('[data-admin-content]'), 'Gunakan Daftarkan Member untuk membuat akun baru.');
-        return;
+      try {
+        const savedRecord = await saveAdminRecord(moduleId, values);
+        closeAdminModal();
+        await renderActive(moduleId);
+        const noticeContainer = (options.document || root.document)
+          .querySelector(`[data-admin-module-panel="${moduleId}"] [data-admin-content]`);
+        setNotice(noticeContainer, 'Perubahan berhasil disimpan ke Supabase.');
+        if (!values.id && (moduleId === 'employees' || moduleId === 'staff')) {
+          try {
+            const category = moduleId === 'employees' ? 'pegawai' : 'penjaga';
+            const source = moduleId === 'employees'
+              ? getQrSourceRecords(category, currentAdminData).find((record) => record.recordId === String(savedRecord?.id || ''))
+              : getQrSourceRecords(category, currentAdminData).find((record) =>
+                String(currentAdminData.staff.find((staff) => String(staff.id) === String(savedRecord?.id))?.staffAccountId || '') === record.recordId);
+            if (!source) throw new Error('Data tersimpan, tetapi identitas QR tidak ditemukan.');
+            const qrRecord = await ensureQrRecord(category, source, session);
+            const trigger = Array.from((options.document || root.document).querySelectorAll('[data-action="show-qr-record"]'))
+              .find((button) => button.dataset.module === moduleId && button.dataset.id === String(savedRecord?.id || ''));
+            openQrViewerModal(qrRecord, { document: options.document || root.document, role: session?.role, moduleId, trigger });
+          } catch (error) {
+            setNotice(noticeContainer, `Data berhasil disimpan, tetapi QR otomatis gagal dibuat atau ditampilkan: ${error.message}`);
+          }
+        }
+      } catch (error) {
+        setNotice(form.closest('[data-admin-content]') || form.closest('#admin-record-modal'), error.message || 'Perubahan gagal disimpan.');
+      } finally {
+        pendingAdminSubmissions.delete(form);
+        form.removeAttribute?.('aria-busy');
+        if (submitButton) {
+          submitButton.disabled = previousButtonDisabled;
+          submitButton.textContent = previousButtonText;
+        }
       }
-      const config = RECORD_MODULES[moduleId];
-      if (!config) return;
-      const records = getRecords(storage, config);
-      const idKey = moduleId === 'members' ? 'id_user' : 'id';
-      const id = values.id;
-      const current = id ? records.find((record) => record[idKey] === id) : null;
-      let record = { ...values, [idKey]: id || `${moduleId.slice(0, 3).toUpperCase()}-${Date.now()}` };
-      config.fields.forEach(([key, , type]) => {
-        if (type === 'number') record[key] = Number(record[key] || 0);
-      });
-      if (moduleId === 'members') {
-        record = buildMemberRecord(record, current);
-      }
-      const index = records.findIndex((item) => item[idKey] === record[idKey]);
-      if (index >= 0) records[index] = record;
-      else records.unshift(record);
-      saveRecords(storage, config, records);
-      closeAdminModal();
-      renderActive(moduleId);
     });
 
-    main.addEventListener('click', (event) => {
-      const target = event.target.closest?.('[data-action], [data-go-module]');
+    main.addEventListener('click', async (event) => {
+      const target = event.target.closest?.('[data-action], [data-go-module]')
+        || event.target.closest?.('[data-cashier-filter]');
       if (!target) return;
       const moduleId = target.dataset.module || target.dataset.goModule || main.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel;
       if (moduleId && !canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       const currentContainer = target.closest('[data-admin-content]');
+      if (target.matches?.('[data-cashier-filter]')) {
+        cashierFilter = target.dataset.cashierFilter;
+        await renderActive('cashier');
+        return;
+      }
       if (target.dataset.goModule) {
         const button = (options.document || root.document).querySelector(`[data-admin-module="${target.dataset.goModule}"]`);
         button?.click();
@@ -1467,29 +2586,63 @@
       const action = target.dataset.action;
       const id = target.dataset.id;
       if (moduleId !== 'scanner') void stopActiveAttendanceCamera();
-      if (action === 'scanner-enumerate') {
+      if (action === 'cancel-member-import') {
+        clearPendingMemberImport();
+        const fileInput = currentContainer?.querySelector('[data-member-import-file]');
+        const preview = currentContainer?.querySelector('[data-member-import-preview]');
+        const results = currentContainer?.querySelector('[data-member-import-results]');
+        const submitButton = currentContainer?.querySelector('[data-member-import-submit]');
+        if (fileInput) fileInput.value = '';
+        if (preview) { preview.innerHTML = ''; preview.hidden = true; }
+        if (results) {
+          results.className = 'admin-member-import__results';
+          results.setAttribute?.('role', 'status');
+          results.textContent = '';
+        }
+        if (submitButton) { submitButton.disabled = true; submitButton.textContent = 'Impor baris valid'; }
+      } else if (action === 'reload-admin-data') {
+        try { await renderActive(moduleId); } catch (error) { setNotice(currentContainer, error.message); }
+      } else if (action === 'scanner-enumerate') {
         void enumerateAttendanceCameras(currentContainer);
       } else if (action === 'scanner-start') {
-        void startAttendanceCamera(currentContainer, storage);
+        void startAttendanceCamera(currentContainer, handleAttendanceScan);
       } else if (action === 'scanner-stop') {
         void stopActiveAttendanceCamera().then(() => {
           currentContainer.querySelector('[data-action="scanner-stop"]').disabled = true;
           currentContainer.querySelector('[data-action="scanner-start"]').disabled = !currentContainer.querySelector('[data-scanner-camera-select]').value;
           setScannerFeedback(currentContainer, 'Kamera dihentikan. Identitas terakhir tetap ditampilkan.');
         });
-      } else if (action === 'scanner-check-in' || action === 'scanner-check-out') {
-        const decoded = activeAttendanceScan;
-        const attendanceAction = action === 'scanner-check-in' ? 'check_in' : 'check_out';
-        const result = recordScanAction(decoded, attendanceAction, storage);
-        if (result.ok && decoded) displayAttendanceScan(currentContainer, `MAXGYM:${decoded.category}:${decoded.recordId}`, storage);
-        setScannerFeedback(currentContainer, result.message, !result.ok);
       } else if (action === 'open-admin-modal') {
         if (adminModalContext) adminModalContext.trigger = target;
         openAdminModal(target.dataset.module);
+      } else if (action === 'show-qr-record') {
+        try {
+          assertQrModuleAccess(session?.role);
+          const recordModule = target.dataset.module;
+          const category = recordModule === 'employees' ? 'pegawai'
+            : recordModule === 'members' ? 'member'
+              : recordModule === 'staff' ? 'penjaga' : '';
+          if (!category) throw new Error('Kategori identitas QR tidak valid.');
+          const source = getQrSourceRecords(category, currentAdminData).find((record) =>
+            recordModule === 'staff'
+              ? String(currentAdminData.staff.find((staff) => String(staff.id) === String(id))?.staffAccountId || '') === record.recordId
+              : record.recordId === String(id));
+          if (!source) throw new Error('Data identitas tidak ditemukan atau sudah dihapus.');
+          const qrRecord = await ensureQrRecord(category, source, session);
+          if (recordModule === 'members') target.textContent = 'Tampilkan QR';
+          openQrViewerModal(qrRecord, { document: options.document || root.document, role: session?.role, moduleId: recordModule, trigger: target });
+        } catch (error) {
+          setNotice(currentContainer, error.message || 'QR tidak dapat ditampilkan.');
+        }
       } else if (action === 'edit-record' || action === 'delete-record') {
         const config = RECORD_MODULES[target.dataset.module];
         if (!config) return;
-        const records = getRecords(storage, config);
+        const records = target.dataset.module === 'members' ? currentAdminData.users.filter((user) => user.role === 'member')
+          : target.dataset.module === 'employees' ? currentAdminData.employees
+            : target.dataset.module === 'products' ? currentAdminData.products
+              : target.dataset.module === 'expenses' ? currentAdminData.expenses
+                : target.dataset.module === 'payroll' ? currentAdminData.payroll
+                  : currentAdminData.staff;
         const idKey = target.dataset.module === 'members' ? 'id_user' : 'id';
         const record = records.find((item) => String(item[idKey]) === String(id));
         if (!record) return;
@@ -1497,10 +2650,35 @@
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal(target.dataset.module, id);
         } else {
-          if (target.dataset.module === 'members' && record.status_akun === 'menunggu') return;
-          saveRecords(storage, config, records.filter((item) => String(item[idKey]) !== String(id)));
-          renderActive(target.dataset.module);
+          try {
+            await deleteAdminRecord(target.dataset.module, id);
+            await renderActive(target.dataset.module);
+          } catch (error) { setNotice(currentContainer, error.message || 'Data gagal dihapus.'); }
         }
+      } else if (action === 'toggle-status-record') {
+        const record = target.dataset.module === 'members'
+          ? currentAdminData.users.find((user) => user.id_user === id)
+          : currentAdminData.staff.find((staff) => staff.id === id);
+        if (!record) return;
+        try {
+          if (target.dataset.module === 'members') {
+            unwrapAdminResult(await adminDataAccess().setMemberStatus({
+              memberId: id,
+              accountStatus: record.status_akun === 'aktif' ? 'nonaktif' : 'aktif',
+            }));
+          } else {
+            unwrapAdminResult(await adminDataAccess().saveStaffAccount({
+              id: record.id,
+              full_name: record.name,
+              email: record.email,
+              role: record.role,
+              status: record.status === 'Aktif' ? 'Nonaktif' : 'Aktif',
+              employee_id: record.employeeId,
+            }));
+          }
+          await renderActive(target.dataset.module);
+        } catch (error) { setNotice(currentContainer, error.message || 'Status gagal diperbarui.'); }
+
       } else if (action === 'open-employee-attendance') {
         if (adminModalContext) adminModalContext.trigger = target;
         openAdminModal('employee-attendance');
@@ -1508,132 +2686,212 @@
         if (adminModalContext) adminModalContext.trigger = target;
         openAdminModal('member-attendance');
       } else if (action === 'edit-member-attendance' || action === 'delete-member-attendance') {
-        const attendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, []);
-        const record = attendance.find((row) => row.id === id);
+        const record = currentAdminData.memberAttendance.find((row) => row.id === id);
         if (!record) return;
         if (action === 'delete-member-attendance') {
-          writeAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, attendance.filter((row) => row.id !== id));
-          renderActive('member-attendance');
+          try {
+            unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'member' }));
+            await renderActive('member-attendance');
+          } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
         } else {
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal('member-attendance', id);
         }
       } else if (action === 'edit-attendance' || action === 'delete-attendance') {
-        const attendance = readAdminValue(storage, 'admin_employee_attendance', []);
-        const record = attendance.find((row) => row.id === id);
+        const record = currentAdminData.employeeAttendance.find((row) => row.id === id);
         if (!record) return;
         if (action === 'delete-attendance') {
-          persistAdminAttendance(storage, attendance.filter((row) => row.id !== id));
-          renderActive('employee-attendance');
+          try {
+            unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'pegawai' }));
+            await renderActive('employee-attendance');
+          } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
         } else {
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal('employee-attendance', id);
         }
-      } else if (action === 'approve-registration' || action === 'reject-registration') {
-        const method = action === 'approve-registration' ? app?.approveRegistration : app?.rejectRegistration;
-        if (!method) return;
-        try {
-          method(id, session, storage);
-          renderActive('members');
-        } catch (error) { setNotice(currentContainer, error.message); }
       } else if (action === 'approve-transaction' || action === 'reject-transaction') {
-        const method = action === 'approve-transaction' ? app?.approveTransaction : app?.rejectTransaction;
-        if (!method) return;
         try {
-          method(id, session, storage);
-          renderActive('transactions');
+          const transactionId = target.dataset.id;
+          unwrapAdminResult(await adminDataAccess().reviewServiceTransaction(
+            transactionId,
+            action === 'approve-transaction' ? 'approve' : 'reject',
+          ));
+          await renderActive('transactions');
         } catch (error) { setNotice(currentContainer, error.message); }
+      } else if (action === 'view-payment-proof') {
+        try {
+          await openPaymentProof(target.dataset.path, adminDataAccess(), options.document || root.document);
+        } catch (error) {
+          setNotice(currentContainer, error.message || 'Bukti pembayaran tidak dapat dibuka.');
+        }
+      } else if (action === 'approve-product-order' || action === 'reject-product-order') {
+        let approvalCompleted = false;
+        let receiptFailure = false;
+        try {
+          const order = currentAdminData.sales.find((sale) => String(sale.id) === String(id));
+          if (!order || order.status !== 'menunggu' || order.cashierId) {
+            throw new Error('Pesanan tidak tersedia untuk ditinjau.');
+          }
+          const decision = action === 'approve-product-order' ? 'approve' : 'reject';
+          unwrapAdminResult(await adminDataAccess().reviewProductOrder(id, decision));
+          approvalCompleted = decision === 'approve';
+          if (approvalCompleted) {
+            order.status = 'Selesai';
+            order.reviewedAt = new Date().toISOString();
+          }
+          if (approvalCompleted && order.guestOrder) {
+            try {
+              const delivery = unwrapAdminResult(await adminDataAccess().sendProductReceipt(id));
+              order.receiptEmailStatus = delivery?.status || 'sent';
+            } catch {
+              order.receiptEmailStatus = 'failed';
+              receiptFailure = true;
+            }
+          }
+          if (decision === 'reject' && order.receiptPath) {
+            await renderActive('transactions');
+            await deleteRejectedProductProof(id, order.receiptPath);
+          }
+          if (receiptFailure) {
+            renderAdminModule('transactions', {
+              document: options.document || root.document,
+              role: session?.role,
+              data: currentAdminData,
+            });
+            setNotice(currentContainer, 'Pesanan telah disetujui, tetapi email struk gagal dikirim. Coba kirim ulang dari baris pesanan.');
+            return;
+          }
+          await renderActive('transactions');
+        } catch (error) {
+          setNotice(currentContainer, approvalCompleted
+            ? receiptFailure
+              ? 'Pesanan telah disetujui, tetapi email struk gagal dikirim dan daftar transaksi gagal diperbarui.'
+              : 'Pesanan telah disetujui, tetapi daftar transaksi gagal diperbarui.'
+            : error.message || 'Pesanan tidak dapat diperbarui.');
+        }
+      } else if (action === 'retry-product-receipt') {
+        const order = currentAdminData.sales.find((sale) => String(sale.id) === String(id));
+        if (!order?.guestOrder || order.status !== 'Selesai' || order.receiptEmailStatus !== 'failed') {
+          setNotice(currentContainer, 'Struk email ini tidak dapat dikirim ulang.');
+          return;
+        }
+        let receiptError = null;
+        try {
+          const delivery = unwrapAdminResult(await adminDataAccess().sendProductReceipt(id));
+          order.receiptEmailStatus = delivery?.status || 'sent';
+        } catch (error) {
+          order.receiptEmailStatus = 'failed';
+          receiptError = error;
+        }
+        renderAdminModule('transactions', {
+          document: options.document || root.document,
+          role: session?.role,
+          data: currentAdminData,
+        });
+        setNotice(currentContainer, receiptError
+          ? 'Pesanan tetap disetujui, tetapi email struk belum terkirim. Coba lagi.'
+          : 'Struk email berhasil dikirim.');
+      } else if (action === 'retry-delete-product-proof') {
+        try {
+          await deleteRejectedProductProof(id, target.dataset.path);
+          await renderActive('transactions');
+          const panel = (options.document || root.document)
+            .querySelector('[data-admin-module-panel="transactions"] [data-admin-content]');
+          setNotice(panel, 'Bukti pesanan yang ditolak berhasil dihapus.');
+        } catch (error) {
+          setNotice(currentContainer, error.message || 'Bukti pesanan tidak dapat dihapus. Coba lagi.');
+        }
       } else if (action === 'cart-add') {
-        const product = readAdminValue(storage, ADMIN_STORAGE_KEYS.products, []).find((item) => item.id === id);
-        if (!product || product.status !== 'Aktif' || Number(product.stock) < 1) return;
-        const inCart = cashierCart.find((item) => item.id === id);
+        const product = currentAdminData.products.find((item) => item.id === id);
+        if (!product || product.productType !== 'product' || product.status !== 'Aktif' || Number(product.stock) < 1) return;
+        if (cashierCart.some((item) => item.kind !== 'product')) {
+          setNotice(currentContainer, 'Keranjang layanan tidak dapat dicampur dengan produk F&B. Selesaikan atau kosongkan keranjang terlebih dahulu.');
+          return;
+        }
+        const cartKey = `product:${id}`;
+        const inCart = cashierCart.find((item) => item.cartKey === cartKey);
         if (inCart) {
           if (inCart.quantity >= Number(product.stock)) return;
           inCart.quantity += 1;
-        } else cashierCart.push({ id, name: product.name, price: Number(product.price), quantity: 1 });
+        } else cashierCart.push({ id, cartKey, kind: 'product', name: product.name, price: Number(product.price), quantity: 1 });
+        renderActive('cashier');
+      } else if (action === 'service-cart-add') {
+        const product = currentAdminData.products.find((item) => String(item.id) === String(id));
+        if (!product || product.productType !== 'service' || product.status !== 'Aktif') return;
+        if (cashierCart.some((item) => item.kind !== 'service')) {
+          setNotice(currentContainer, 'Keranjang produk F&B tidak dapat dicampur dengan layanan Gym / PT. Selesaikan atau kosongkan keranjang terlebih dahulu.');
+          return;
+        }
+        const isGymOffer = ['gym_activation', 'gym_extension'].includes(product.serviceKind);
+        const existingGymOffer = cashierCart.some((item) => ['gym_activation', 'gym_extension'].includes(item.serviceKind));
+        if (isGymOffer && existingGymOffer && !cashierCart.some((item) => item.cartKey === `service:${id}`)) {
+          setNotice(currentContainer, 'Satu transaksi hanya dapat berisi satu jenis layanan Gym. Layanan Personal Trainer tetap dapat ditambahkan.');
+          return;
+        }
+        const cartKey = `service:${id}`;
+        const inCart = cashierCart.find((item) => item.cartKey === cartKey);
+        if (inCart) inCart.quantity += 1;
+        else cashierCart.push({
+          id, cartKey, kind: 'service', serviceKind: product.serviceKind,
+          name: product.name, price: Number(product.price), quantity: 1,
+        });
         renderActive('cashier');
       } else if (action === 'cart-remove') {
-        cashierCart = cashierCart.filter((item) => item.id !== id);
+        cashierCart = cashierCart.filter((item) => item.cartKey !== target.dataset.cartKey);
         renderActive('cashier');
       } else if (action === 'checkout') {
         if (!cashierCart.length) return;
-        const products = readAdminValue(storage, ADMIN_STORAGE_KEYS.products, []);
-        const items = cashierCart.map((item) => ({ ...item }));
-        if (items.some((item) => (products.find((product) => product.id === item.id)?.stock || 0) < item.quantity)) {
-          setNotice(currentContainer, 'Stok tidak mencukupi. Perbarui keranjang.');
-          return;
-        }
-        items.forEach((item) => {
-          const product = products.find((entry) => entry.id === item.id);
-          product.stock -= item.quantity;
-        });
-        writeAdminValue(storage, ADMIN_STORAGE_KEYS.products, products);
-        const users = readAdminValue(storage, 'users', []);
-        const memberId = currentContainer.querySelector('[data-cashier-member]')?.value;
-        const customer = users.find((user) => user.id_user === memberId)?.nama_lengkap || 'Pembeli umum';
-        const method = currentContainer.querySelector('[data-cashier-method]')?.value || 'Tunai';
-        const transaction = {
-          id: `SALE-${Date.now()}`,
-          code: `SALE-${localDate().replaceAll('-', '')}-${String(Date.now()).slice(-4)}`,
-          date: new Date().toISOString(),
-          customer,
-          method,
-          items,
-          total: items.reduce((sum, item) => sum + item.price * item.quantity, 0),
-          status: 'Selesai',
-        };
-        const transactions = readAdminValue(storage, ADMIN_STORAGE_KEYS.transactions, []);
-        transactions.unshift(transaction);
-        writeAdminValue(storage, ADMIN_STORAGE_KEYS.transactions, transactions);
-        cashierCart = [];
-        renderActive('cashier');
-        const cashierContent = (options.document || root.document).querySelector('[data-admin-module-panel="cashier"] [data-admin-content]');
-        setNotice(cashierContent, `Transaksi ${transaction.code} berhasil disimpan.`);
-      } else if (action === 'refresh-qr') {
-        const employeeId = currentContainer.querySelector('[data-qr-employee]')?.value;
-        const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
-        const employee = employees.find((entry) => String(entry.id || entry.id_user) === String(employeeId));
-        if (!employee) return;
-        const payload = refreshEmployeeQr(employeeId, storage);
-        const output = currentContainer.querySelector('[data-qr-output]');
-        output.innerHTML = `<strong>${escapeHTML(employee.name || employee.nama_lengkap || employeeId)}</strong><div class="admin-qr-code" data-qr-code aria-label="QR pegawai"></div><code>${escapeHTML(payload)}</code><button class="admin-button admin-button--quiet" type="button" data-action="copy-qr">Salin payload</button>`;
-        const qrTarget = output.querySelector('[data-qr-code]');
         try {
-          if (typeof root.QRCode !== 'function') throw new Error('QR library is unavailable.');
-          new root.QRCode(qrTarget, {
-            text: payload,
-            width: 220,
-            height: 220,
-            colorDark: '#111827',
-            colorLight: '#ffffff',
-            correctLevel: root.QRCode.CorrectLevel?.M,
-          });
-        } catch {
-          const fallback = (options.document || root.document).createElement('p');
-          fallback.className = 'admin-qr-fallback';
-          fallback.setAttribute('role', 'status');
-          fallback.textContent = 'QR tidak dapat ditampilkan karena pustaka QR tidak tersedia. Salin payload di atas atau coba lagi saat terhubung ke internet.';
-          qrTarget?.replaceChildren();
-          qrTarget?.appendChild(fallback);
+          const memberId = currentContainer.querySelector('[data-cashier-member]')?.value || cashierMemberId || null;
+          const method = currentContainer.querySelector('[data-cashier-method]')?.value || cashierPaymentMethod;
+          cashierMemberId = memberId || '';
+          cashierPaymentMethod = method;
+          if (cashierCart[0].kind === 'service' && !memberId) {
+            throw new Error('Pilih member untuk membeli layanan Gym atau Personal Trainer.');
+          }
+          let saleId;
+          let saleCode;
+          if (cashierCart[0].kind === 'service') {
+            const result = unwrapAdminResult(await adminDataAccess().checkoutServiceOfferings({
+              items: cashierCart.map((item) => ({ productId: item.id, quantity: item.quantity })),
+              memberId,
+              paymentMethod: method,
+            }));
+            saleId = result?.service_sale_id || result?.serviceSaleId;
+            saleCode = result?.code;
+          } else {
+            saleId = unwrapAdminResult(await adminDataAccess().checkoutProductSale({
+              items: cashierCart.map((item) => ({ productId: item.id, quantity: item.quantity })),
+              memberId,
+              paymentMethod: method,
+            }));
+          }
+          cashierCart = [];
+          cashierMemberId = '';
+          cashierPaymentMethod = 'tunai';
+          await renderActive('cashier');
+          const sale = [...currentAdminData.serviceSales, ...currentAdminData.sales]
+            .find((item) => item.id === saleId || item.code === saleCode);
+          const cashierContent = (options.document || root.document).querySelector('[data-admin-module-panel="cashier"] [data-admin-content]');
+          setNotice(cashierContent, sale ? `Transaksi ${sale.code} berhasil disimpan.` : 'Transaksi berhasil disimpan ke Supabase.');
+        } catch (error) {
+          setNotice(currentContainer, error.message || 'Transaksi kasir gagal disimpan.');
         }
-        currentContainer.dataset.qrPayload = payload;
       } else if (action === 'copy-qr') {
         const payload = currentContainer.dataset.qrPayload;
         if (payload && root.navigator?.clipboard?.writeText) root.navigator.clipboard.writeText(payload);
         setNotice(currentContainer, payload ? 'Payload QR disalin.' : 'Buat payload terlebih dahulu.');
       } else if (action === 'print-receipt') {
-        printReceipt(id, storage);
+        printReceipt(id, currentAdminData);
       } else if (action === 'export-report') {
-        const serviceTransactions = readAdminValue(storage, 'transaksi', []);
-        const salesTransactions = readAdminValue(storage, ADMIN_STORAGE_KEYS.transactions, []);
-        const approved = [...serviceTransactions, ...salesTransactions]
+        const approved = currentAdminData.transactions
           .filter((item) => item.status === 'disetujui' || item.status === 'Selesai');
         const income = approved.reduce((sum, item) => sum + Number(item.total ?? item.total_bayar ?? 0), 0);
-        const expenses = readAdminValue(storage, ADMIN_STORAGE_KEYS.expenses, [])
+        const expenses = currentAdminData.expenses
           .reduce((sum, item) => sum + Number(item.amount || 0), 0);
         const csv = [
           ['Bagian', 'Nilai'],
-          ['Member terdaftar', readAdminValue(storage, 'users', []).filter((user) => user.role === 'member').length],
+          ['Member terdaftar', currentAdminData.users.filter((user) => user.role === 'member').length],
           ['Transaksi disetujui', approved.length],
           ['Pendapatan tercatat', income],
           ['Pengeluaran tercatat', expenses],
@@ -1642,7 +2900,7 @@
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
         const link = (options.document || root.document).createElement('a');
         link.href = URL.createObjectURL(blob);
-        link.download = 'laporan-maxgym.csv';
+        link.download = 'laporan-3dgym.csv';
         link.click();
         URL.revokeObjectURL(link.href);
       } else if (action === 'open-qr') {
@@ -1651,20 +2909,30 @@
     });
   }
 
-  function initAdminModules(options, session) {
+  async function initAdminModules(options, session) {
     const doc = options.document || root.document;
     const storage = options.storage || root.localStorage;
-    if (!doc || !storage) return;
+    if (!doc) return;
     const main = doc.querySelector('#admin-main');
     if (!main) return;
-    buildDummyAdminData(storage);
     const app = options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
-    app?.renderGymFooters?.({ document: doc, storage });
+    const initialModule = doc.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel || 'overview';
+    setAdminModuleLoading(doc, initialModule, true);
+    try {
+      await reloadAdminData();
+    } catch (error) {
+      adminWorkspaceError = error?.message || 'Data admin gagal dimuat dari Supabase.';
+    }
     bindAdminContent(options, app, session, storage, main);
     bindTaskSixActions(options, session, storage, main);
-    const activeModule = doc.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel || 'overview';
-    ADMIN_MODULES.forEach((moduleId) => renderAdminModule(moduleId, { storage, document: doc, role: session?.role }));
+    populateAdminLookups(doc);
+    app?.renderGymFooters?.({ document: doc, settings: currentAdminData.settings });
+    const activeModule = doc.querySelector('[data-admin-module-panel]:not([hidden])')?.dataset.adminModulePanel || initialModule;
+    if (activeModule === 'qr' && typeof root.QRCode !== 'function') {
+      try { await loadOptionalScript('qr'); } catch { /* The QR view renders its retry message below. */ }
+    }
     renderAdminModule(activeModule, { storage, document: doc, role: session?.role });
+    ADMIN_MODULES.forEach((moduleId) => setAdminModuleLoading(doc, moduleId, false));
   }
 
   function normalizeQrCategory(category) {
@@ -1673,16 +2941,59 @@
     return key;
   }
 
-  function getQrSourceRecords(category, storage) {
+  function getQrSourceRecords(category, data = currentAdminData) {
     const key = normalizeQrCategory(category);
-    const settings = readAdminValue(storage, ADMIN_STORAGE_KEYS.settings, {});
-    const source = key === 'penjaga' ? settings.staff || []
-      : key === 'pegawai' ? readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, [])
-        : readAdminValue(storage, 'users', []).filter((record) => record.role === 'member');
+    const source = key === 'penjaga' ? data.staff || []
+      : key === 'pegawai' ? data.employees || []
+        : (data.users || []).filter((record) => record.role === 'member');
     return source.map((record) => ({
-      recordId: String(record.id || record.id_user || ''),
+      recordId: String(key === 'penjaga' ? record.staffAccountId : record.id || record.id_user || ''),
       name: record.name || record.nama_lengkap || (key === 'penjaga' ? 'Petugas' : key === 'pegawai' ? 'Pegawai' : 'Member'),
     })).filter((record) => record.recordId);
+  }
+
+  async function ensureQrRecord(category, source, session) {
+    const key = normalizeQrCategory(category);
+    assertQrModuleAccess(session?.role);
+    const recordId = String(source?.recordId || '').trim();
+    if (!recordId) throw new Error('Identitas QR harus memiliki ID.');
+    const existing = currentAdminData.qrRecords.find((record) =>
+      record.categoryKey === key && String(record.recordId) === recordId);
+    if (existing) return existing;
+
+    const payload = `MAXGYM:${key}:${recordId}`;
+    const identity = key === 'pegawai' ? { employee_id: recordId }
+      : key === 'member' ? { member_id: recordId }
+        : { staff_account_id: recordId };
+    let result;
+    try {
+      result = unwrapAdminResult(await adminDataAccess().insertAdminRecord('qr_codes', {
+        category: key,
+        ...identity,
+        payload,
+        ...(session?.id_user ? { created_by: session.id_user } : {}),
+      }));
+    } catch (error) {
+      if (error?.code !== '23505') throw error;
+      await reloadAdminData();
+      const racedRecord = currentAdminData.qrRecords.find((record) =>
+        record.categoryKey === key && String(record.recordId) === recordId);
+      if (racedRecord) return racedRecord;
+      throw error;
+    }
+
+    const qrRecord = {
+      id: result.id,
+      category: QR_CATEGORIES[key],
+      categoryKey: key,
+      recordId,
+      name: source.name || 'Identitas',
+      payload: result.payload || payload,
+      createdAt: result.created_at,
+      updatedAt: result.updated_at,
+    };
+    currentAdminData.qrRecords.push(qrRecord);
+    return qrRecord;
   }
 
   function makeQrRecord(category, source) {
@@ -1709,6 +3020,105 @@
 
   function assertQrModuleAccess(role) {
     if (!canAccessAdminModule(role, 'qr')) throw new Error('Akses modul QR ditolak.');
+  }
+
+  function openQrViewerModal(qrRecord, options = {}) {
+    const context = adminModalContext || {};
+    const doc = options.document || context.document || root.document;
+    const role = normalizeAdminRole(options.role || context.role || context.session?.role);
+    assertQrModuleAccess(role);
+    const modal = doc?.querySelector?.('#qr-viewer-modal');
+    if (!modal) throw new Error('Dialog QR tidak tersedia.');
+
+    const payload = String(qrRecord?.payload || '');
+    if (!payload) throw new Error('Payload QR tidak tersedia.');
+    const image = modal.querySelector('[data-qr-viewer-image]');
+    const name = modal.querySelector('[data-qr-viewer-name]');
+    const category = modal.querySelector('[data-qr-viewer-category]');
+    const payloadLabel = modal.querySelector('[data-qr-viewer-payload]');
+    const downloadButton = modal.querySelector('[data-qr-viewer-download]');
+    const notice = modal.querySelector('[data-qr-viewer-notice]');
+    if (!image || !downloadButton) throw new Error('Konten dialog QR tidak lengkap.');
+
+    image.dataset.qrPayload = payload;
+    image.classList?.remove('admin-qr-fallback');
+    image.removeAttribute?.('role');
+    image.setAttribute?.('role', 'img');
+    image.setAttribute?.('aria-label', `Kode QR ${qrRecord.name || payload}`);
+    image.replaceChildren?.();
+    if (name) name.textContent = qrRecord.name || 'Identitas';
+    if (category) category.textContent = qrRecord.category || QR_CATEGORIES[qrRecord.categoryKey] || '';
+    if (payloadLabel) payloadLabel.textContent = payload;
+    downloadButton.dataset.qrPayload = payload;
+    downloadButton.dataset.qrName = qrRecord.name || 'identitas';
+    downloadButton.dataset.qrId = qrRecord.recordId || qrRecord.id || 'qr';
+    downloadButton.dataset.module = 'qr';
+    if (notice) {
+      notice.hidden = true;
+      notice.textContent = '';
+      notice.className = 'admin-notice';
+      notice.setAttribute?.('role', 'status');
+    }
+
+    const previousModal = activeAdminModal && activeAdminModal !== modal
+      ? activeAdminModal
+      : Array.from(doc.querySelectorAll?.('.modal.show') || []).find((candidate) => candidate !== modal);
+    if (previousModal) {
+      if (previousModal === activeAdminModal && activeAdminModalInstance?.hide) {
+        previousModal.addEventListener?.('hidden.bs.modal', () => {
+          openQrViewerModal(qrRecord, options);
+        }, { once: true });
+        closeAdminModal();
+        return true;
+      }
+      if (previousModal !== activeAdminModal) {
+        previousModal.addEventListener?.('hidden.bs.modal', () => {
+          openQrViewerModal(qrRecord, options);
+        }, { once: true });
+        return true;
+      }
+      closeAdminModal();
+    }
+
+    modal.__adminModalShown = false;
+    modal.__adminModalPendingClose = false;
+    modal.__adminModalTrigger = options.trigger || doc.activeElement || null;
+    modal.__adminModalTriggerData = modal.__adminModalTrigger?.dataset ? {
+      action: modal.__adminModalTrigger.dataset.action,
+      module: modal.__adminModalTrigger.dataset.module,
+      id: modal.__adminModalTrigger.dataset.id,
+    } : null;
+    modal.__adminModalModule = options.moduleId || 'qr';
+    bindAdminModalLifecycle(modal);
+    bindAdminModalDocumentKeyboard(doc);
+    activeAdminModal = modal;
+    const Modal = root.bootstrap?.Modal;
+    if (Modal?.getOrCreateInstance) {
+      activeAdminModalInstance = Modal.getOrCreateInstance(modal);
+      activeAdminModalInstance.show?.();
+    } else {
+      activeAdminModalInstance = null;
+      modal.classList?.add('show');
+      modal.setAttribute?.('aria-hidden', 'false');
+      if (modal.style) modal.style.display = 'block';
+      modal.__adminModalShown = true;
+    }
+    void loadOptionalScript('qr', { document: doc }).then(() => {
+      renderQrPreviews(modal, doc);
+      if (notice && image.classList?.contains('admin-qr-fallback')) {
+        notice.hidden = false;
+        notice.className = 'admin-notice admin-notice--error';
+        notice.textContent = image.textContent || 'Gambar QR gagal dibuat. Coba muat ulang halaman.';
+        notice.setAttribute?.('role', 'alert');
+      }
+    }).catch((error) => {
+      if (!notice) return;
+      notice.hidden = false;
+      notice.className = 'admin-notice admin-notice--error';
+      notice.textContent = error.message || 'Pustaka QR tidak tersedia. Periksa koneksi internet, lalu coba lagi.';
+      notice.setAttribute?.('role', 'alert');
+    });
+    return true;
   }
 
   function getQrRecordsForRole(category, storage, role) {
@@ -1772,51 +3182,98 @@
     { type: 'absen-member-pt', title: 'Laporan Absen Member PT', columns: ['Nama Member', 'Tanggal', 'Absen Masuk', 'Absen Pulang', 'Status'] },
     { type: 'data-pegawai', title: 'Laporan Data Pegawai', columns: ['ID Pegawai', 'Nama', 'Jabatan', 'Bagian', 'Telepon', 'Status'] },
     { type: 'data-member', title: 'Laporan Data Member', columns: ['ID Member', 'Nama', 'Email', 'Telepon', 'Status'] },
-    { type: 'transaksi', title: 'Laporan Transaksi', columns: ['Kode', 'Jenis', 'Pembeli', 'Tanggal', 'Total', 'Status'] },
+    { type: 'transaksi', title: 'Laporan Transaksi', columns: ['Kode', 'Jenis', 'Pembeli', 'Tanggal', 'Item', 'Quantity', 'Total', 'Status'] },
     { type: 'keuangan', title: 'Laporan Keuangan', columns: ['Tanggal', 'Jenis', 'Keterangan', 'Pemasukan', 'Pengeluaran', 'Selisih'] },
+    { type: 'gaji', title: 'Laporan Gaji', columns: ['Pegawai', 'Periode', 'Gaji Pokok', 'Bonus', 'Total', 'Status'] },
     { type: 'keseluruhan', title: 'Laporan Keseluruhan', columns: ['Tanggal', 'Bagian', 'ID', 'Nama atau Keterangan', 'Status', 'Nilai'] },
     { type: 'pencairan-akhir', title: 'Laporan Pencairan - Laporan Akhir', columns: ['Tanggal', 'Nama', 'Jumlah'] },
   ];
 
+  function reportBusinessDate(value) {
+    const text = String(value || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return text.slice(0, 10);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(parsed);
+    const businessDate = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+    return `${businessDate.year}-${businessDate.month}-${businessDate.day}`;
+  }
+
   function reportDateMatches(record, date) {
     if (!date) return true;
     const value = record.date || record.tgl_transaksi || record.created_at || '';
-    return String(value).slice(0, 10) === date;
+    return reportBusinessDate(value) === date;
   }
 
-  function buildReport(type, filters = {}, storage = root.localStorage) {
+  function buildReport(type, filters = {}, source = currentAdminData) {
     const definition = REPORT_DEFINITIONS.find((item) => item.type === type);
     if (!definition) throw new Error('Jenis laporan tidak dikenal.');
-    if (!storage) throw new Error('Penyimpanan browser tidak tersedia.');
     const date = String(filters.date || '').trim();
-    const users = readAdminValue(storage, 'users', []);
+    const data = source || EMPTY_ADMIN_DATA;
+    const users = data.users || [];
     const members = users.filter((record) => record.role === 'member');
-    const employees = readAdminValue(storage, ADMIN_STORAGE_KEYS.employees, []);
-    const employeeAttendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.employeeAttendance, []);
-    const memberAttendance = readAdminValue(storage, ADMIN_STORAGE_KEYS.memberAttendance, []);
-    const serviceTransactions = readAdminValue(storage, 'transaksi', []);
-    const sales = readAdminValue(storage, ADMIN_STORAGE_KEYS.transactions, []);
+    const employees = data.employees || [];
+    const employeeAttendance = data.employeeAttendance || [];
+    const memberAttendance = data.memberAttendance || [];
+    const serviceTransactions = data.serviceTransactions || [];
+    const serviceSales = data.serviceSales || [];
+    const sales = data.sales || [];
+    const linkedServiceTransactionIds = new Set(serviceSales.flatMap((sale) => sale.items || [])
+      .map((item) => item.serviceTransactionId).filter(Boolean));
+    const standaloneServiceTransactions = serviceTransactions.filter((record) =>
+      !linkedServiceTransactionIds.has(record.id_transaksi || record.id));
     const transactions = [
-      ...serviceTransactions.map((record) => ({
+      ...standaloneServiceTransactions.map((record) => ({
         code: record.kode_transaksi || record.id_transaksi || record.id,
         kind: record.jenis_transaksi === 'pt' ? 'Personal trainer' : record.jenis_transaksi === 'gym_baru' ? 'Gym baru' : 'Layanan gym',
         customer: users.find((user) => user.id_user === record.id_user)?.nama_lengkap || 'Member',
         date: record.tgl_transaksi || record.created_at,
+        incomeDate: record.status === 'disetujui' && record.reviewedAt
+          ? record.reviewedAt
+          : record.tgl_transaksi || record.created_at,
         total: Number(record.total_bayar ?? record.total ?? 0),
         status: record.status,
+        items: [{ name: record.jenis_transaksi === 'pt' ? 'Personal trainer' : record.jenis_transaksi === 'gym_baru' ? 'Gym baru' : 'Layanan gym', quantity: 1, subtotal: Number(record.total_bayar ?? record.total ?? 0) }],
+      })),
+      ...serviceSales.map((record) => ({
+        code: record.code || record.id,
+        kind: `Penjualan layanan · ${cashierPaymentLabel(record.method)}`,
+        customer: record.customer || users.find((user) => user.id_user === record.memberId)?.nama_lengkap || 'Member',
+        date: record.date,
+        incomeDate: record.date,
+        total: Number(record.total || 0),
+        status: record.status || 'Selesai',
+        cashierId: record.cashierId,
+        items: record.items || [],
       })),
       ...sales.map((record) => ({
         code: record.code || record.id,
-        kind: 'Penjualan produk',
-        customer: record.customer || 'Pembeli umum',
+        kind: `Penjualan produk · ${cashierPaymentLabel(record.method)}`,
+        customer: record.customer || users.find((user) => user.id_user === (record.id_user || record.member_id))?.nama_lengkap || 'Pembeli umum',
         date: record.date,
+        incomeDate: record.cashierId ? record.date : record.reviewedAt || record.date,
         total: Number(record.total || 0),
         status: record.status || 'Selesai',
+        cashierId: record.cashierId,
+        items: record.items || [],
       })),
     ];
-    const expenses = readAdminValue(storage, ADMIN_STORAGE_KEYS.expenses, []);
-    const approvedTransactions = transactions.filter((record) => record.status === 'disetujui' || record.status === 'Selesai');
-    const manualRows = readAdminValue(storage, 'admin_report_pencairan_akhir', []);
+    const expenses = data.expenses || [];
+    const transactionLines = transactions.flatMap((record) => {
+      const items = record.items.length ? record.items : [{
+        name: record.kind, quantity: 1, subtotal: record.total,
+      }];
+      return items.map((item) => ({
+        ...record,
+        itemName: item.name || record.kind,
+        quantity: Number(item.quantity) || 1,
+        subtotal: Number(item.subtotal ?? Number(item.price || 0) * (Number(item.quantity) || 1)),
+      }));
+    });
+    const approvedTransactions = transactionLines.filter((record) => record.status === 'disetujui' || record.status === 'Selesai');
+    const manualRows = data.reportRows || [];
     let rows = [];
 
     if (type === 'absen-pegawai') {
@@ -1838,12 +3295,35 @@
     } else if (type === 'data-member') {
       rows = members.map((record) => [record.id_user || '', record.nama_lengkap || '', record.email || '', record.no_telepon || '', record.status_akun || '']);
     } else if (type === 'transaksi') {
-      rows = transactions.filter((record) => reportDateMatches(record, date)).map((record) => [record.code || '', record.kind, record.customer, record.date || '', formatMoney(record.total), record.status || '']);
+      rows = transactionLines.filter((record) => reportDateMatches(record, date)).map((record) => [
+        record.code || '', record.kind, record.customer, reportBusinessDate(record.date), record.itemName,
+        String(record.quantity), formatMoney(record.subtotal), record.status || '',
+      ]);
     } else if (type === 'keuangan') {
       rows = [
-        ...approvedTransactions.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pemasukan', record.kind, formatMoney(record.total), formatMoney(0), formatMoney(record.total)]),
+        ...approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, date))
+          .map((record) => [
+            reportBusinessDate(record.incomeDate), 'Pemasukan',
+            `${record.kind}: ${record.itemName}${record.kind === 'Penjualan produk' ? ` × ${record.quantity}` : ''}`,
+            formatMoney(record.subtotal), formatMoney(0), formatMoney(record.subtotal),
+          ]),
         ...expenses.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pengeluaran', record.description || record.category || '', formatMoney(0), formatMoney(record.amount), formatMoney(-Number(record.amount || 0))]),
+        ...(data.payroll || []).filter((record) => {
+          const paid = ['dibayar', 'paid', 'selesai'].includes(String(record.status || '').toLowerCase());
+          return paid && reportDateMatches({ date: record.paidAt }, date);
+        }).map((record) => {
+          const amount = Number(record.base || 0) + Number(record.bonus || 0);
+          return [reportBusinessDate(record.paidAt), 'Pengeluaran', `Gaji ${record.employee || 'Pegawai'}`, formatMoney(0), formatMoney(amount), formatMoney(-amount)];
+        }),
       ];
+    } else if (type === 'gaji') {
+      const month = String(filters.month || date || '').slice(0, 7);
+      rows = (data.payroll || []).filter((record) => String(record.period || '').slice(0, 7) === month)
+        .map((record) => {
+          const base = Number(record.base || 0);
+          const bonus = Number(record.bonus || 0);
+          return [record.employee || employees.find((employee) => String(employee.id) === String(record.employeeId))?.name || 'Pegawai', String(record.period || '').slice(0, 7), formatMoney(base), formatMoney(bonus), formatMoney(base + bonus), record.status || ''];
+        });
     } else if (type === 'pencairan-akhir') {
       rows = manualRows.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', record.name || '', formatMoney(record.amount)]);
     } else {
@@ -1857,7 +3337,10 @@
         ...manualRows.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pencairan-Akhir', record.id || '', record.name || '', '', formatMoney(record.amount)]),
       ];
     }
-    return { title: definition.title, period: date || 'Semua tanggal', columns: definition.columns, rows };
+    const reportPeriod = type === 'gaji'
+      ? String(filters.month || date || '').slice(0, 7) || 'Semua bulan'
+      : date || 'Semua tanggal';
+    return { title: definition.title, period: reportPeriod, columns: definition.columns, rows };
   }
 
   function renderQrPreviews(container, documentObject) {
@@ -1894,6 +3377,20 @@
     throw new Error('Pustaka QR tidak menghasilkan gambar yang dapat diarsipkan.');
   }
 
+  async function downloadQrImage(payload, name, recordId, role, documentObject = root.document) {
+    assertQrModuleAccess(role);
+    try { await loadOptionalScript('qr', { document: documentObject }); } catch { throw new Error(OPTIONAL_ADMIN_SCRIPTS.qr.error); }
+    if (!documentObject?.body || !documentObject.createElement) throw new Error('Browser tidak dapat menyiapkan unduhan PNG.');
+    const dataUrl = createQrDataUrl(payload, documentObject);
+    const safePart = (value) => String(value || '').trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'qr';
+    const link = documentObject.createElement('a');
+    link.href = dataUrl;
+    link.download = `maxgym-qr-${safePart(name)}-${safePart(recordId)}.png`;
+    documentObject.body.appendChild(link);
+    link.click();
+    link.remove?.();
+  }
+
   async function downloadQrArchive(category, storage = root.localStorage) {
     const role = getApp()?.getSession?.(storage)?.role;
     return downloadQrArchiveForRole(category, storage, role);
@@ -1902,6 +3399,8 @@
   async function downloadQrArchiveForRole(category, storage, role) {
     assertQrModuleAccess(role);
     const key = normalizeQrCategory(category);
+    try { await loadOptionalScript('jszip'); } catch { throw new Error(OPTIONAL_ADMIN_SCRIPTS.jszip.error); }
+    try { await loadOptionalScript('qr'); } catch { throw new Error(OPTIONAL_ADMIN_SCRIPTS.qr.error); }
     if (typeof root.JSZip !== 'function') throw new Error('Pustaka ZIP tidak tersedia. Periksa koneksi internet, lalu muat ulang halaman.');
     if (!storage || !root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan unduhan ZIP.');
     const records = getQrRecordsForRole(QR_CATEGORIES[key], storage, role);
@@ -1920,7 +3419,37 @@
     const blob = await zip.generateAsync({ type: 'blob' });
     const link = root.document.createElement('a');
     link.href = root.URL.createObjectURL(blob);
-    link.download = `maxgym-qr-${key}.zip`;
+    link.download = `3dgym-qr-${key}.zip`;
+    root.document.body.appendChild(link);
+    link.click();
+    link.remove?.();
+    deferObjectUrlRevocation(link.href);
+  }
+
+  async function downloadQrArchiveFromData(category, data, role) {
+    assertQrModuleAccess(role);
+    const key = normalizeQrCategory(category);
+    try { await loadOptionalScript('jszip'); } catch { throw new Error(OPTIONAL_ADMIN_SCRIPTS.jszip.error); }
+    try { await loadOptionalScript('qr'); } catch { throw new Error(OPTIONAL_ADMIN_SCRIPTS.qr.error); }
+    if (typeof root.JSZip !== 'function') throw new Error('Pustaka ZIP tidak tersedia. Periksa koneksi internet, lalu muat ulang halaman.');
+    if (!root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan unduhan ZIP.');
+    const sources = getQrSourceRecords(key, data);
+    const records = data.qrRecords.filter((record) =>
+      record.categoryKey === key && sources.some((source) => source.recordId === record.recordId));
+    if (!records.length) throw new Error(`Belum ada QR kategori ${QR_CATEGORIES[key]} untuk diunduh.`);
+    const zip = new root.JSZip();
+    records.forEach((record) => {
+      const safeId = String(record.recordId).replace(/[^a-zA-Z0-9._-]/g, '_');
+      const dataUrl = createQrDataUrl(record.payload);
+      const base64 = dataUrl.split(',')[1];
+      if (!base64) throw new Error(`Gambar QR ${record.name} tidak dapat dibaca.`);
+      zip.file(`${key}/${safeId}.png`, base64, { base64: true });
+      zip.file(`${key}/${safeId}.txt`, record.payload);
+    });
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const link = root.document.createElement('a');
+    link.href = root.URL.createObjectURL(blob);
+    link.download = `3dgym-qr-${key}.zip`;
     root.document.body.appendChild(link);
     link.click();
     link.remove?.();
@@ -1932,7 +3461,25 @@
   }
 
   function reportTable(report) {
-    return `<table><thead><tr>${report.columns.map((column) => `<th>${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${report.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${report.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
+    return `<table><caption>${escapeHTML(report.title)}: ${escapeHTML(report.period)}</caption><thead><tr>${report.columns.map((column) => `<th scope="col">${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${report.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${report.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
+  }
+
+  function downloadReportCsv(report) {
+    if (!root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan berkas CSV.');
+    const escapeCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const csv = [
+      [report.title, `Periode: ${report.period}`],
+      report.columns,
+      ...report.rows,
+    ].map((row) => row.map(escapeCell).join(',')).join('\r\n');
+    const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
+    const link = root.document.createElement('a');
+    link.href = root.URL.createObjectURL(blob);
+    link.download = `${report.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.csv`;
+    root.document.body.appendChild(link);
+    link.click();
+    link.remove?.();
+    deferObjectUrlRevocation(link.href);
   }
 
   function openReportPrint(report) {
@@ -1980,35 +3527,80 @@
     if (!main?.addEventListener || main.dataset.taskSixBound === 'true') return;
     main.dataset.taskSixBound = 'true';
     const doc = options.document || root.document;
-    const renderActive = (moduleId) => renderAdminModule(moduleId, { storage, document: doc, role: session?.role });
-    main.addEventListener('submit', (event) => {
+    const app = options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
+    const renderActive = (moduleId) => refreshAdminWorkspace(options, session, app, moduleId);
+    const qrViewerModal = doc.querySelector('#qr-viewer-modal');
+    if (qrViewerModal && qrViewerModal.dataset.qrDownloadBound !== 'true') {
+      qrViewerModal.dataset.qrDownloadBound = 'true';
+      qrViewerModal.addEventListener('click', async (event) => {
+        const target = event.target.closest?.('[data-action="download-qr-image"]');
+        if (!target) return;
+        try {
+          assertQrModuleAccess(session?.role);
+          await downloadQrImage(target.dataset.qrPayload, target.dataset.qrName, target.dataset.qrId, session?.role, doc);
+          const notice = qrViewerModal.querySelector('[data-qr-viewer-notice]');
+          if (notice) {
+            notice.hidden = false;
+            notice.className = 'admin-notice';
+            notice.textContent = 'QR berhasil diunduh.';
+            notice.setAttribute?.('role', 'status');
+          }
+        } catch (error) {
+          const notice = qrViewerModal.querySelector('[data-qr-viewer-notice]');
+          if (notice) {
+            notice.hidden = false;
+            notice.className = 'admin-notice admin-notice--error';
+            notice.textContent = error.message || 'Unduhan PNG gagal.';
+            notice.setAttribute?.('role', 'alert');
+          }
+        }
+      });
+    }
+    main.addEventListener('submit', async (event) => {
       const form = event.target.closest?.('[data-qr-edit-form], [data-pencairan-form]');
       if (!form) return;
       if (!form.matches?.('[data-qr-edit-form], [data-pencairan-form]')) return;
-      const formModule = form.matches('[data-qr-edit-form]') ? 'qr' : 'reports';
+      const formModule = form.matches('[data-qr-edit-form]') ? 'qr'
+        : 'reports';
       if (!canAccessAdminModule(normalizeAdminRole(session?.role), formModule)) return;
       event.preventDefault();
       const container = form.closest('[data-admin-content]');
       try {
         if (form.matches('[data-qr-edit-form]')) {
-          updateQrRecordName(form.dataset.qrId, valuesFromForm(form).name, storage);
-          renderActive('qr');
+          const label = String(valuesFromForm(form).name || '').trim();
+          if (!label) throw new Error('Nama QR harus diisi.');
+          const qrRecord = currentAdminData.qrRecords.find((entry) => String(entry.id) === String(form.dataset.qrId));
+          if (!qrRecord) throw new Error('QR yang dipilih tidak lagi tersedia.');
+          if (qrRecord.categoryKey === 'pegawai') {
+            unwrapAdminResult(await adminDataAccess().updateAdminRecord('employees', qrRecord.recordId, { full_name: label }));
+          } else if (qrRecord.categoryKey === 'member') {
+            unwrapAdminResult(await adminDataAccess().updateAdminRecord('user_profiles', qrRecord.recordId, { full_name: label }));
+          } else {
+            unwrapAdminResult(await adminDataAccess().updateAdminRecord('staff_accounts', qrRecord.recordId, { full_name: label }));
+          }
+          await renderActive('qr');
         } else {
           const date = container.querySelector('[data-report-date="pencairan-akhir"]')?.value || localTimestamp().date;
           const values = valuesFromForm(form);
-          addPencairanRow(values.name, values.amount, date, storage);
-          renderActive('reports');
-          setTaskSixNotice(main, 'Baris pencairan manual tersimpan.', false, '[data-report-notice]');
+          unwrapAdminResult(await adminDataAccess().insertAdminRecord('payout_report_rows', {
+            payout_date: date,
+            description: values.name.trim(),
+            amount: Number(values.amount),
+            payment_method: values.method,
+          }));
+          await renderActive('reports');
+          setTaskSixNotice(doc.querySelector('[data-admin-module-panel="reports"] [data-admin-content]'), 'Baris pencairan manual tersimpan di Supabase.', false, '[data-report-notice]');
         }
       } catch (error) {
-        setTaskSixNotice(container, error.message, true, form.matches('[data-pencairan-form]') ? '[data-report-notice]' : '[data-qr-category-notice]');
+        const noticeSelector = form.matches('[data-pencairan-form]') ? '[data-report-notice]' : '[data-qr-category-notice]';
+        setTaskSixNotice(container, error.message, true, noticeSelector);
       }
     });
     main.addEventListener('click', async (event) => {
       const target = event.target.closest?.('[data-action]');
       if (!target) return;
       const action = target.dataset.action;
-      if (!['generate-all-qr', 'generate-qr-record', 'delete-qr-record', 'download-qr-archive', 'report-pdf', 'report-doc', 'delete-pencairan-row'].includes(action)) return;
+      if (!['generate-all-qr', 'generate-qr-record', 'delete-qr-record', 'download-qr-archive', 'download-qr-image', 'report-preview', 'report-pdf', 'report-doc', 'report-csv', 'delete-pencairan-row'].includes(action)) return;
       const container = target.closest('[data-admin-content]');
       const moduleId = action.startsWith('report-') ? 'reports' : action.includes('pencairan') ? 'reports' : 'qr';
       if (!canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
@@ -2016,33 +3608,68 @@
         if (action === 'generate-all-qr') {
           assertQrModuleAccess(session?.role);
           const key = normalizeQrCategory(target.dataset.category);
-          getQrSourceRecords(key, storage).forEach((source) => generateQrForRecordForRole(key, source.recordId, storage, session?.role));
-          renderActive('qr');
+          for (const source of getQrSourceRecords(key, currentAdminData)) {
+            await ensureQrRecord(key, source, session);
+          }
+          await renderActive('qr');
         } else if (action === 'generate-qr-record') {
           assertQrModuleAccess(session?.role);
-          generateQrForRecordForRole(target.dataset.category, target.dataset.id, storage, session?.role);
-          renderActive('qr');
+          const key = normalizeQrCategory(target.dataset.category);
+          const source = getQrSourceRecords(key, currentAdminData).find((record) => record.recordId === target.dataset.id);
+          if (!source) throw new Error('Data identitas tidak ditemukan atau sudah dihapus.');
+          await ensureQrRecord(key, source, session);
+          await renderActive('qr');
         } else if (action === 'delete-qr-record') {
           assertQrModuleAccess(session?.role);
-          deleteQrRecord(target.dataset.qrId, storage);
-          renderActive('qr');
+          unwrapAdminResult(await adminDataAccess().deleteAdminRecord('qr_codes', target.dataset.qrId));
+          await renderActive('qr');
         } else if (action === 'download-qr-archive') {
           assertQrModuleAccess(session?.role);
-          await downloadQrArchiveForRole(target.dataset.category, storage, session?.role);
+          await downloadQrArchiveFromData(target.dataset.category, currentAdminData, session?.role);
           setTaskSixNotice(target.closest('[data-qr-category]'), 'Arsip ZIP berhasil diunduh.', false, '[data-qr-category-notice]');
-        } else if (action === 'report-pdf' || action === 'report-doc') {
+        } else if (action === 'download-qr-image') {
+          assertQrModuleAccess(session?.role);
+          await downloadQrImage(target.dataset.qrPayload, target.dataset.qrName, target.dataset.qrId, session?.role, doc);
+          const modal = target.closest('#qr-viewer-modal');
+          const notice = modal?.querySelector('[data-qr-viewer-notice]');
+          if (notice) {
+            notice.hidden = false;
+            notice.className = 'admin-notice';
+            notice.textContent = 'QR berhasil diunduh.';
+            notice.setAttribute?.('role', 'status');
+          } else {
+            setTaskSixNotice(target.closest('[data-qr-category]'), 'QR berhasil diunduh.', false, '[data-qr-category-notice]');
+          }
+        } else if (action.startsWith('report-')) {
           const type = target.dataset.reportType;
           const card = target.closest('[data-report-card]');
           const date = card.querySelector(`[data-report-date="${type}"]`)?.value || '';
-          const report = buildReport(type, { date }, storage);
-          if (action === 'report-pdf') openReportPrint(report);
-          else downloadReportDoc(report);
+          const filters = type === 'gaji' ? { month: date } : { date };
+          const report = buildReport(type, filters, currentAdminData);
+          if (action === 'report-preview') {
+            const preview = card.querySelector('[data-report-preview]');
+            if (!preview) throw new Error('Area pratinjau laporan tidak tersedia.');
+            preview.innerHTML = `<div class="admin-report-preview__table">${reportTable(report)}</div>`;
+            preview.hidden = false;
+            preview.setAttribute?.('aria-label', `${report.title}, periode ${report.period}`);
+          } else if (action === 'report-pdf') openReportPrint(report);
+          else if (action === 'report-doc') downloadReportDoc(report);
+          else downloadReportCsv(report);
         } else if (action === 'delete-pencairan-row') {
-          const rows = readAdminValue(storage, 'admin_report_pencairan_akhir', []);
-          writeAdminValue(storage, 'admin_report_pencairan_akhir', rows.filter((row) => row.id !== target.dataset.id));
-          renderActive('reports');
+          unwrapAdminResult(await adminDataAccess().deleteAdminRecord('payout_report_rows', target.dataset.id));
+          await renderActive('reports');
         }
       } catch (error) {
+        if (action === 'download-qr-image') {
+          const notice = target.closest('#qr-viewer-modal')?.querySelector('[data-qr-viewer-notice]');
+          if (notice) {
+            notice.hidden = false;
+            notice.className = 'admin-notice admin-notice--error';
+            notice.textContent = error.message || 'Unduhan PNG gagal.';
+            notice.setAttribute?.('role', 'alert');
+            return;
+          }
+        }
         const noticeSelector = action.startsWith('report-') ? '[data-report-notice]' : '[data-qr-category-notice]';
         setTaskSixNotice(action.startsWith('report-') ? target.closest('[data-report-card]') : target.closest('[data-qr-category]'), error.message || 'Operasi gagal. Coba lagi.', true, noticeSelector);
       }
@@ -2053,15 +3680,14 @@
     resolveAdminDestination,
     loginAdmin,
     initAdminLogin,
-    buildMemberRecord,
     isValidAdminModule,
     switchAdminModule,
     initAdminShell,
-    buildDummyAdminData,
     renderAdminModule,
     createEmployeeQrPayload,
     refreshEmployeeQr,
     buildReceipt,
+    deleteRejectedProductProof,
     printReceipt,
     ADMIN_MODULES,
     normalizeAdminRole,
@@ -2075,20 +3701,28 @@
     openAdminModal,
     closeAdminModal,
   };
-  Object.assign(api, { getQrRecords, generateQrForRecord, downloadQrArchive, buildReport });
+  Object.assign(api, { getQrRecords, generateQrForRecord, downloadQrArchive, buildReport, loadOptionalScript, localDate, businessDate });
   root.MaxGymAdmin = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
-  if (root.document && root.localStorage) {
-    if (root.document.readyState === 'loading') {
-      root.document.addEventListener('DOMContentLoaded', () => {
-        if (root.document.body?.dataset.page === 'admin-dashboard') initAdminShell();
-        else if (root.document.body?.dataset.page === 'admin-login') initAdminLogin();
-      });
-    } else if (root.document.body?.dataset.page === 'admin-dashboard') {
-      initAdminShell();
-    } else if (root.document.body?.dataset.page === 'admin-login') {
-      initAdminLogin();
-    }
+  if (root.document) {
+    const start = () => {
+      if (root.document.body?.dataset.page === 'admin-dashboard') {
+        void initAdminShell().catch((error) => {
+          const notice = root.document.querySelector('#admin-global-notice');
+          if (notice) {
+            notice.hidden = false;
+            notice.textContent = error.message || 'Panel admin tidak dapat dimuat.';
+            notice.setAttribute('role', 'alert');
+          }
+        });
+      } else if (root.document.body?.dataset.page === 'admin-login') {
+        void initAdminLogin().catch((error) => {
+          showAdminError(root.document.querySelector('#admin-login-message'), error.message || 'Login gagal.');
+        });
+      }
+    };
+    if (root.document.readyState === 'loading') root.document.addEventListener('DOMContentLoaded', start);
+    else start();
   }
 })(typeof window !== 'undefined' ? window : globalThis);

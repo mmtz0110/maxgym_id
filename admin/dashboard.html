@@ -5,10 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111827">
   <meta name="robots" content="noindex,nofollow">
-  <title>Dashboard Admin | MaxGym</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <title>Dashboard Admin | 3DGYM</title>
+  <script src="../assets/js/admin-theme.js"></script>
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
   <link href="../assets/css/style.css" rel="stylesheet">
@@ -19,8 +17,8 @@
   <div class="admin-shell">
     <aside class="admin-sidebar" id="admin-sidebar" data-admin-sidebar aria-label="Navigasi admin">
       <div class="admin-brand">
-        <span class="brand-mark" aria-hidden="true">MG</span>
-        <span class="brand-name"><strong>MAXGYM</strong><small>ADMIN PANEL</small></span>
+        <span class="brand-mark" aria-hidden="true">3D</span>
+        <span class="brand-name"><strong>3DGYM</strong><small>ADMIN PANEL</small></span>
       </div>
       <nav class="admin-nav" aria-label="Module admin">
         <button class="admin-nav-link is-active" type="button" data-admin-module="overview" data-module-label="Dashboard" aria-current="page"><i class="bi bi-grid-1x2"></i><span>Dashboard</span></button>
@@ -39,6 +37,7 @@
         <button class="admin-nav-link" type="button" data-admin-module="staff" data-module-label="Data Petugas"><i class="bi bi-person-gear"></i><span>Data Petugas</span></button>
         <button class="admin-nav-link" type="button" data-admin-module="settings" data-module-label="Pengaturan"><i class="bi bi-gear"></i><span>Pengaturan</span></button>
       </nav>
+      <button class="admin-theme-toggle" type="button" data-admin-theme-toggle aria-label="Ganti tema" aria-pressed="false"><i class="bi bi-moon-stars" aria-hidden="true"></i><span>Ganti Tema</span></button>
       <button class="admin-logout" type="button" data-admin-logout><i class="bi bi-box-arrow-right"></i><span>Keluar</span></button>
     </aside>
 
@@ -46,7 +45,7 @@
       <header class="admin-topbar">
         <button class="admin-menu-button" type="button" data-admin-menu aria-expanded="false" aria-controls="admin-sidebar"><i class="bi bi-list"></i><span>Menu</span></button>
         <div>
-          <p class="admin-kicker">MAXGYM OPERATIONS</p>
+          <p class="admin-kicker">3DGYM OPERATIONS</p>
           <h1 data-admin-module-title>Dashboard</h1>
         </div>
         <div class="admin-account">
@@ -58,7 +57,6 @@
       <main class="admin-main" id="admin-main" tabindex="-1">
         <p class="admin-notice" id="admin-global-notice" role="status" aria-live="polite" hidden></p>
         <section class="admin-module" data-admin-module-panel="dashboard"><div data-admin-content></div></section>
-        <section class="admin-module" data-admin-module-panel="overview" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="employee-attendance" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="scanner" hidden><div data-admin-content></div></section>
         <section class="admin-module" data-admin-module-panel="member-attendance" hidden><div data-admin-content></div></section>
@@ -77,7 +75,7 @@
           <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable admin-record-modal-dialog"><div class="modal-content admin-record-modal-content">
             <form id="admin-record-form" data-admin-form="">
               <div class="modal-header"><h2 class="modal-title" id="admin-record-modal-title" data-admin-modal-title>Kelola data</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
-              <div class="modal-body" data-admin-modal-fields></div>
+              <div class="modal-body"><div data-admin-modal-fields></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div>
               <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit" data-save-label>Simpan data</button></div>
             </form>
           </div></div>
@@ -105,7 +103,7 @@
       <form id="member-attendance-form">
         <div class="modal-header"><h2 class="modal-title" id="member-attendance-modal-title">Tambah Absen Member</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
         <div class="modal-body"><input type="hidden" name="id">
-          <div class="admin-form-grid"><label class="admin-field"><span>Member</span><select class="form-select" name="memberId" data-member-attendance-select required></select></label><label class="admin-field"><span>Status</span><select class="form-select" name="status" required><option>Hadir</option><option>Selesai</option></select></label></div>
+          <div class="admin-form-grid"><label class="admin-field"><span>Member</span><select class="form-select" name="memberId" data-member-attendance-select required></select></label><label class="admin-field"><span>Status</span><select class="form-select" name="status" required><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div>
           <p class="admin-notice" data-member-attendance-timestamp>Waktu: dibuat otomatis saat disimpan</p>
         </div>
         <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit">Simpan absensi</button></div>
@@ -122,6 +120,9 @@
             <label class="admin-field"><span>Nama lengkap</span><input class="form-control" name="nama_lengkap" required></label>
             <label class="admin-field"><span>Email</span><input class="form-control" name="email" type="email" required></label>
             <label class="admin-field"><span>Nomor telepon</span><input class="form-control" name="no_telepon" type="tel" required></label>
+            <label class="admin-field"><span>Tanggal lahir</span><input class="form-control" name="tanggal_lahir" type="date" required></label>
+            <label class="admin-field"><span>Tempat lahir</span><input class="form-control" name="tempat_lahir"></label>
+            <label class="admin-field"><span>Jenis kelamin</span><select class="form-select" name="jenis_kelamin"><option value="">Pilih jenis kelamin</option><option value="L">Laki-laki</option><option value="P">Perempuan</option></select></label>
             <label class="admin-field"><span>Password</span><input class="form-control" name="password" type="password" minlength="6" required></label>
             <label class="admin-field"><span>Alamat</span><input class="form-control" name="alamat"></label>
           </div>
@@ -131,12 +132,36 @@
       </form>
     </div></div>
   </div>
+  <div class="modal fade" id="qr-viewer-modal" tabindex="-1" aria-labelledby="qr-viewer-title" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
+      <div class="modal-header"><h2 class="modal-title" id="qr-viewer-title">Tampilkan QR</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+      <div class="modal-body">
+        <div class="admin-qr-viewer">
+          <div class="admin-qr-code admin-qr-code--viewer" data-qr-image data-qr-viewer-image role="img" aria-label="Kode QR"></div>
+          <div class="admin-qr-viewer__meta">
+            <p class="admin-qr-viewer__name" data-qr-viewer-name></p>
+            <p class="admin-qr-viewer__category" data-qr-viewer-category></p>
+            <code data-qr-viewer-payload></code>
+          </div>
+        </div>
+        <p class="admin-notice" data-qr-viewer-notice role="status" aria-live="polite"></p>
+      </div>
+      <div class="modal-footer">
+        <button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Tutup</button>
+        <button class="admin-button" type="button" data-action="download-qr-image" data-qr-viewer-download>Unduh PNG</button>
+      </div>
+    </div></div>
+  </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
-  <script src="../assets/js/tarif.js" defer></script>
-  <script src="../assets/js/app.js" defer></script>
-  <script src="../assets/js/admin.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" defer></script>
+  <script src="../assets/js/supabase-config.js?v=20261208-qrflow" defer></script>
+  <script src="../assets/js/supabase-client.js?v=20261208-qrflow" defer></script>
+  <script src="../assets/js/session-activity.js" defer></script>
+  <script src="../assets/js/data-access.js?v=20261208-member-import" defer></script>
+  <script src="../assets/js/tarif.js?v=20261208-qrflow" defer></script>
+  <script src="../assets/js/app.js?v=20261208-qrflow" defer></script>
+  <script src="../assets/js/member-import.js?v=20261208-member-import" defer></script>
+  <script src="../assets/js/admin.js?v=20261208-member-import" defer></script>
 </body>
 </html>
