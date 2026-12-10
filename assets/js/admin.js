@@ -61,6 +61,7 @@
     },
   };
   const optionalScriptLoads = new WeakMap();
+  const memberPhotoPreviewBindings = new WeakMap();
   let attendancePhotoRequestSequence = 0;
 
   function loadOptionalScript(name, options = {}) {
@@ -139,6 +140,7 @@
   let activeAdminModalInstance = null;
   const adminModalListeners = new WeakSet();
   const adminModalDocuments = new WeakSet();
+  const memberPhotoPreviewClearers = new WeakMap();
 
   function isValidAdminModule(moduleId) {
     return typeof moduleId === 'string' && ADMIN_MODULES.includes(moduleId);
@@ -384,6 +386,8 @@
   };
   const QR_STORAGE_KEY = 'admin_qr_records';
   const QR_CATEGORIES = { penjaga: 'Penjaga', pegawai: 'Pegawai', member: 'Member' };
+  const QR_PAYLOAD_PREFIX = '3DGYM';
+  const LEGACY_QR_PAYLOAD_PREFIX = 'MAXGYM';
   let qrSequence = 0;
   let cashierCart = [];
   let cashierFilter = 'all';
@@ -498,7 +502,7 @@
   function decodeAttendancePayload(payload) {
     if (typeof payload !== 'string') return null;
     const parts = payload.trim().split(':');
-    if (parts.length !== 3 || parts[0] !== 'MAXGYM') return null;
+    if (parts.length !== 3 || ![QR_PAYLOAD_PREFIX, LEGACY_QR_PAYLOAD_PREFIX].includes(parts[0])) return null;
     if (!['penjaga', 'pegawai', 'member'].includes(parts[1]) || !parts[2].trim()) return null;
     return { category: parts[1], recordId: parts[2].trim() };
   }
@@ -926,7 +930,7 @@
   function createEmployeeQrPayload(employee) {
     const id = String(employee?.id || employee?.id_user || '').trim();
     if (!id) throw new Error('Pegawai harus memiliki ID.');
-    return `MAXGYM:pegawai:${id}`;
+    return `${QR_PAYLOAD_PREFIX}:pegawai:${id}`;
   }
 
   function refreshEmployeeQr(employeeId, storage = root.localStorage) {
@@ -1252,12 +1256,20 @@
           ? config.fields.filter(([name]) => name !== 'password')
           : config.fields;
         const photoField = moduleId === 'members' && record
-          ? '<label class="admin-field" for="edit-member-profile-image"><span>Foto profil (opsional)</span><input class="form-control" id="edit-member-profile-image" name="profile_image" type="file" accept="image/*"></label>'
+          ? '<label class="admin-field" for="edit-member-profile-image"><span>Foto profil (opsional)</span><input class="form-control" id="edit-member-profile-image" name="profile_image" type="file" accept="image/*"></label><img class="admin-member-photo-preview" id="edit-member-profile-image-preview" alt="Pratinjau foto profil member" width="96" height="96" hidden>'
           : '';
         const hiddenRecordId = record
           ? (moduleId === 'members' ? (record.memberId || record[idKey]) : record[idKey])
           : '';
         fields.innerHTML = `<input type="hidden" name="id" value="${escapeHTML(hiddenRecordId)}"><div class="admin-form-grid">${editableFields.map((field) => fieldMarkup(field, record?.[field[0]] ?? '', !['tempat_lahir', 'jenis_kelamin', 'alamat', 'gender'].includes(field[0]))).join('')}${photoField}</div>`;
+        if (moduleId === 'members' && record) {
+          bindMemberPhotoPreview(
+            fields.querySelector?.('#edit-member-profile-image'),
+            fields.querySelector?.('#edit-member-profile-image-preview'),
+            form,
+            modal,
+          );
+        }
       }
       const title = modal.querySelector('[data-admin-modal-title]');
       if (title) title.textContent = `${record ? 'Ubah' : 'Tambah'} ${isServiceProduct ? 'Layanan Gym' : config.title.replace(/^Data /, '')}`;
@@ -1311,6 +1323,7 @@
     modal.classList?.remove('show');
     modal.setAttribute?.('aria-hidden', 'true');
     if (modal.style) modal.style.display = 'none';
+    memberPhotoPreviewClearers.get(modal)?.();
     restoreAdminModalFocus(modal);
     return true;
   }
@@ -2253,6 +2266,43 @@
       .map((element) => [element.name, element.value]));
   }
 
+  function bindMemberPhotoPreview(input, preview, form, modal) {
+    if (!input?.addEventListener || !preview || !form?.addEventListener) return;
+    memberPhotoPreviewBindings.get(form)?.();
+
+    let activeUrl = '';
+    const clearPreview = () => {
+      if (activeUrl) root.URL.revokeObjectURL(activeUrl);
+      activeUrl = '';
+      preview.removeAttribute?.('src');
+      preview.hidden = true;
+    };
+    const handleChange = () => {
+      clearPreview();
+      const file = input.files?.[0];
+      if (!file || typeof file.type !== 'string' || !file.type.startsWith('image/')) return;
+      activeUrl = root.URL.createObjectURL(file);
+      preview.src = activeUrl;
+      preview.hidden = false;
+    };
+    const cleanup = () => {
+      clearPreview();
+      input.removeEventListener?.('change', handleChange);
+      form.removeEventListener?.('reset', clearPreview);
+      modal?.removeEventListener?.('hidden.bs.modal', clearPreview);
+      if (modal && memberPhotoPreviewClearers.get(modal) === clearPreview) {
+        memberPhotoPreviewClearers.delete(modal);
+      }
+      if (memberPhotoPreviewBindings.get(form) === cleanup) memberPhotoPreviewBindings.delete(form);
+    };
+
+    input.addEventListener('change', handleChange);
+    form.addEventListener('reset', clearPreview);
+    modal?.addEventListener?.('hidden.bs.modal', clearPreview);
+    if (modal) memberPhotoPreviewClearers.set(modal, clearPreview);
+    memberPhotoPreviewBindings.set(form, cleanup);
+  }
+
   async function decodeMemberProfileImage(file) {
     if (typeof root.createImageBitmap === 'function') {
       try {
@@ -2558,7 +2608,14 @@
     const pendingFilterTimers = new WeakMap();
     let pendingMemberImportRows = [];
     let pendingMemberImportErrors = [];
-    const createMemberForm = (options.document || root.document).querySelector('#create-member-form');
+    const doc = options.document || root.document;
+    const createMemberForm = doc.querySelector('#create-member-form');
+    bindMemberPhotoPreview(
+      doc.querySelector('#create-member-profile-image'),
+      doc.querySelector('#create-member-profile-image-preview'),
+      createMemberForm,
+      doc.querySelector('#create-member-modal'),
+    );
     if (createMemberForm && createMemberForm.dataset.adminCreateBound !== 'true') {
       createMemberForm.dataset.adminCreateBound = 'true';
       createMemberForm.addEventListener('submit', async (event) => {
@@ -2642,7 +2699,6 @@
         }
       });
     }
-    const doc = options.document || root.document;
     populateAdminLookups(doc);
     const employeeForm = doc.querySelector('#employee-attendance-form');
     if (employeeForm && employeeForm.dataset.adminBound !== 'true') {
@@ -3378,7 +3434,7 @@
       record.categoryKey === key && String(record.recordId) === recordId);
     if (existing) return existing;
 
-    const payload = `MAXGYM:${key}:${recordId}`;
+    const payload = `${QR_PAYLOAD_PREFIX}:${key}:${recordId}`;
     const identity = key === 'pegawai' ? { employee_id: recordId }
       : key === 'member' ? { member_id: recordId }
         : { staff_account_id: recordId };
@@ -3422,7 +3478,7 @@
       category: QR_CATEGORIES[key],
       recordId: source.recordId,
       name: source.name,
-      payload: `MAXGYM:${key}:${source.recordId}`,
+      payload: `${QR_PAYLOAD_PREFIX}:${key}:${source.recordId}`,
       createdAt: timestamp,
       updatedAt: timestamp,
     };

@@ -295,6 +295,7 @@ body[data-page="admin-dashboard"] {
 .admin-record-modal-content .modal-body { max-height: min(72vh, 720px); overflow-y: auto; overscroll-behavior: contain; }
 .admin-record-modal-content .modal-footer .admin-button { min-width: 88px; }
 .admin-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.admin-member-photo-preview { width: 96px; height: 96px; border: 1px solid #d7dde5; border-radius: 6px; object-fit: cover; }
 .admin-service-offering-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; padding: 16px; border: 1px solid #e5e9ef; border-radius: 8px; background: #f8fafc; }
 .admin-service-offering-form .admin-section-actions { grid-column: 1 / -1; }
 .admin-service-catalog { min-width: 0; }
