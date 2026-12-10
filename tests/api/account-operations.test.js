@@ -31,6 +31,7 @@ function createFixture({
     updatedUsers: [],
     inserts: [],
     updates: [],
+    memberImageFilters: [],
     deletes: [],
     rpcCalls: [],
   };
@@ -89,7 +90,13 @@ function createFixture({
       const state = { filters: [], values: null, columns: '' };
       const query = {
         select(columns) { state.columns = columns; return this; },
-        eq(column, value) { state.filters.push([column, value]); return this; },
+        eq(column, value) {
+          state.filters.push([column, value]);
+          if (table === 'members' && state.values?.profile_image_path !== undefined) {
+            calls.memberImageFilters.push([column, value]);
+          }
+          return this;
+        },
         is(column, value) { state.filters.push([column, value]); return this; },
         maybeSingle: async () => ({
           data: table === 'staff_accounts'
@@ -509,6 +516,63 @@ test('member status management updates operational-only registry records', async
     account_status: 'aktif',
   }));
   assert.equal(missing.status, 404);
+});
+
+test('staff can set a member photo only at the exact member-scoped WebP path', async () => {
+  const fixture = createFixture();
+  const result = await fixture.operations.manageMember(postRequest({
+    action: 'set_profile_image',
+    member_id: memberId,
+    profile_image_path: `${memberId}/profile.webp`,
+  }));
+
+  assert.equal(result.status, 200);
+  assert.deepEqual(fixture.calls.updates.at(-1), {
+    table: 'members',
+    values: { profile_image_path: `${memberId}/profile.webp` },
+  });
+  assert.deepEqual(fixture.calls.memberImageFilters, [['id', memberId]]);
+
+  for (const invalidPath of [
+    `${memberId}/other.webp`,
+    `${operationalMemberId}/profile.webp`,
+    `${memberId}/profile.png`,
+    `${memberId}/nested/profile.webp`,
+    `${memberId}/profile.webp/extra`,
+  ]) {
+    const invalidFixture = createFixture();
+    const invalid = await invalidFixture.operations.manageMember(postRequest({
+      action: 'set_profile_image',
+      member_id: memberId,
+      profile_image_path: invalidPath,
+    }));
+    assert.equal(invalid.status, 400, invalidPath);
+    assert.equal(invalidFixture.calls.updates.length, 0, invalidPath);
+  }
+});
+
+test('set_profile_image rejects a missing member without updating a row', async () => {
+  const fixture = createFixture({ operationalMemberExists: false });
+  const result = await fixture.operations.manageMember(postRequest({
+    action: 'set_profile_image',
+    member_id: memberId,
+    profile_image_path: `${memberId}/profile.webp`,
+  }));
+
+  assert.equal(result.status, 404);
+  assert.deepEqual(fixture.calls.memberImageFilters, [['id', memberId]]);
+});
+
+test('only authenticated staff can set a member photo path', async () => {
+  const fixture = createFixture({ role: 'member' });
+  const result = await fixture.operations.manageMember(postRequest({
+    action: 'set_profile_image',
+    member_id: memberId,
+    profile_image_path: `${memberId}/profile.webp`,
+  }));
+
+  assert.equal(result.status, 403);
+  assert.equal(fixture.calls.updates.length, 0);
 });
 
 test('only Super Admin can create, invite, update, and deactivate staff accounts', async () => {

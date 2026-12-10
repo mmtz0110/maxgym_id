@@ -7,6 +7,7 @@
   ) {
     const profileColumns = 'id, full_name, birth_place, birth_date, gender, phone, email, address, role, account_status';
     const paymentProofBucket = 'payment-proofs';
+    const memberProfileImageBucket = 'profile_images';
     const paymentProofTypes = {
       'image/jpeg': 'jpg',
       'image/png': 'png',
@@ -33,7 +34,7 @@
     ]);
     const adminWorkspaceColumns = {
       user_profiles: 'id, full_name, birth_place, birth_date, gender, phone, email, address, role, account_status, created_at',
-      members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, created_at',
+      members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, profile_image_path, created_at',
       gym_memberships: 'id, member_id, start_date, expiration_date, duration_months, membership_kind, status',
       employees: 'id, nip, full_name, gender, job_title, phone, status, created_at',
       staff_accounts: 'id, profile_id, full_name, email, staff_type, status, employee_id',
@@ -198,6 +199,11 @@
         && /^[^/]+\/[^/]+$/.test(path)
         && !path.includes('..')
         && !path.includes('\\');
+    }
+
+    function isValidMemberProfileImagePath(path) {
+      return typeof path === 'string'
+        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/profile\.webp$/i.test(path);
     }
 
     async function invokeApi(client, path, body, resultKey = 'data') {
@@ -600,6 +606,80 @@
             .map((field) => [field, input[field]])),
         };
         return execute((client) => invokeApi(client, '/api/manage-member', body));
+      },
+      updateAdminMemberProfileImage(memberId, path) {
+        if (!isValidMemberProfileImagePath(path) || path !== `${memberId}/profile.webp`) {
+          return Promise.resolve({ data: null, error: new Error('Path foto profil member tidak valid.') });
+        }
+        return execute(async (client) => {
+          let persisted;
+          try {
+            persisted = await invokeApi(client, '/api/manage-member', {
+              action: 'set_profile_image',
+              member_id: memberId,
+              profile_image_path: path,
+            });
+          } catch (error) {
+            persisted = { data: null, error };
+          }
+          if (!persisted.error) return persisted;
+
+          const persistenceMessage = persisted.error?.message
+            || String(persisted.error || 'Penyimpanan path foto profil gagal.');
+          let cleanup;
+          try {
+            cleanup = await client.storage.from(memberProfileImageBucket).remove([path]);
+          } catch (error) {
+            return {
+              data: null,
+              error: new Error(`${persistenceMessage} Objek foto sementara gagal dihapus: ${error?.message || String(error || 'Penghapusan objek gagal.')}`),
+            };
+          }
+          if (cleanup.error) {
+            return {
+              data: null,
+              error: new Error(`${persistenceMessage} Objek foto sementara gagal dihapus: ${cleanup.error?.message || String(cleanup.error || 'Penghapusan objek gagal.')}`),
+            };
+          }
+          return persisted;
+        });
+      },
+      uploadMemberProfileImage(memberId, webpBlob) {
+        if (!isValidMemberProfileImagePath(`${memberId}/profile.webp`)) {
+          return Promise.resolve({ data: null, error: new Error('ID member tidak valid.') });
+        }
+        if (webpBlob?.type !== 'image/webp') {
+          return Promise.resolve({ data: null, error: new Error('Foto profil harus berformat WebP.') });
+        }
+        const path = `${memberId}/profile.webp`;
+        return execute(async (client) => {
+          const result = await client.storage
+            .from(memberProfileImageBucket)
+            .upload(path, webpBlob, { contentType: 'image/webp', upsert: false });
+          if (result.error) return { data: null, error: result.error };
+          return { data: { path }, error: null };
+        });
+      },
+      createMemberProfileImageUrl(path) {
+        if (!isValidMemberProfileImagePath(path)) {
+          return Promise.resolve({ data: null, error: new Error('Path foto profil member tidak valid.') });
+        }
+        return execute(async (client) => {
+          const result = await client.storage
+            .from(memberProfileImageBucket)
+            .createSignedUrl(path, 300);
+          if (result.error) return { data: null, error: result.error };
+          if (!result.data?.signedUrl) {
+            return { data: null, error: new Error('URL foto profil member tidak berhasil dibuat.') };
+          }
+          return { data: { url: result.data.signedUrl }, error: null };
+        });
+      },
+      removeMemberProfileImage(path) {
+        if (!isValidMemberProfileImagePath(path)) {
+          return Promise.resolve({ data: null, error: new Error('Path foto profil member tidak valid.') });
+        }
+        return execute((client) => client.storage.from(memberProfileImageBucket).remove([path]));
       },
       deleteAdminMember(input = {}) {
         return execute((client) => invokeApi(client, '/api/manage-member', {

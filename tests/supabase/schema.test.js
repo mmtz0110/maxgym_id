@@ -20,6 +20,7 @@ const atomicAttendanceScanMigrationPath = path.join(__dirname, '../../supabase/m
 const serviceCatalogMigrationPath = path.join(__dirname, '../../supabase/migrations/20261208002000_service_offerings.sql');
 const standaloneServiceOfferingsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261209000000_add_service_offerings_table.sql');
 const serviceProductsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210000000_service_products.sql');
+const memberProfileImagesMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210004000_member_profile_images.sql');
 const applicationTables = [
   'user_profiles',
   'gym_memberships',
@@ -70,6 +71,132 @@ async function createDatabase() {
   `);
   return db;
 }
+
+test('member profile images use a private WebP bucket with authenticated staff-only access', async () => {
+  const initialSchema = await readFile(migrationPath, 'utf8');
+  const memberRegistryMigration = await readFile(unifiedMemberRegistryMigrationPath, 'utf8');
+  const profileImagesMigration = await readFile(memberProfileImagesMigrationPath, 'utf8').catch(() => null);
+  assert.ok(profileImagesMigration, 'member profile image migration must exist');
+
+  const db = await createDatabase();
+  try {
+    await db.exec(initialSchema);
+    await db.exec(memberRegistryMigration);
+    await db.exec(`
+      INSERT INTO storage.buckets (id, name, public, allowed_mime_types)
+      VALUES ('profile_images', 'profile_images', true, ARRAY['image/png']);
+    `);
+    await db.exec(profileImagesMigration);
+    await db.exec(profileImagesMigration);
+    await db.exec(`
+      INSERT INTO auth.users (id) VALUES
+        ('00000000-0000-0000-0000-000000000041'),
+        ('00000000-0000-0000-0000-000000000042'),
+        ('00000000-0000-0000-0000-000000000043');
+      INSERT INTO public.user_profiles (id, full_name, email, role) VALUES
+        ('00000000-0000-0000-0000-000000000041', 'Cashier', 'cashier-profile-image@example.test', 'kasir'),
+        ('00000000-0000-0000-0000-000000000042', 'Admin', 'admin-profile-image@example.test', 'super_admin'),
+        ('00000000-0000-0000-0000-000000000043', 'Member', 'member-profile-image@example.test', 'member');
+    `);
+
+    const column = await db.query(
+      `SELECT is_nullable, data_type FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'members' AND column_name = 'profile_image_path'`,
+    );
+    assert.deepEqual(column.rows, [{ is_nullable: 'YES', data_type: 'text' }]);
+
+    const bucket = await db.query(
+      `SELECT public, allowed_mime_types FROM storage.buckets WHERE id = 'profile_images'`,
+    );
+    assert.deepEqual(bucket.rows, [{ public: false, allowed_mime_types: ['image/webp'] }]);
+    const policies = await db.query(
+      `SELECT policyname, cmd FROM pg_policies
+       WHERE schemaname = 'storage' AND tablename = 'objects'
+         AND policyname LIKE 'member_profile_image_%'
+       ORDER BY policyname`,
+    );
+    assert.deepEqual(policies.rows, [
+      { policyname: 'member_profile_image_delete', cmd: 'DELETE' },
+      { policyname: 'member_profile_image_insert', cmd: 'INSERT' },
+      { policyname: 'member_profile_image_select', cmd: 'SELECT' },
+    ]);
+    assert.deepEqual(await db.query(`
+      SELECT has_table_privilege('authenticated', 'storage.objects', 'INSERT') AS can_insert,
+        has_table_privilege('authenticated', 'storage.objects', 'SELECT') AS can_select,
+        has_table_privilege('authenticated', 'storage.objects', 'DELETE') AS can_delete
+    `).then(({ rows }) => rows[0]), {
+      can_insert: true,
+      can_select: true,
+      can_delete: true,
+    });
+
+    for (const userId of [
+      '00000000-0000-0000-0000-000000000041',
+      '00000000-0000-0000-0000-000000000042',
+    ]) {
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [userId]);
+      await db.exec('SET ROLE authenticated');
+      try {
+        const path = '00000000-0000-0000-0000-000000000040/profile.webp';
+        await db.query(
+          `INSERT INTO storage.objects (bucket_id, name) VALUES ('profile_images', $1)`,
+          [path],
+        );
+        assert.deepEqual(
+          (await db.query('SELECT name FROM storage.objects')).rows.map((row) => row.name),
+          [path],
+        );
+        await assert.rejects(
+          db.query(
+            `INSERT INTO storage.objects (bucket_id, name)
+             VALUES ('profile_images', '00000000-0000-0000-0000-000000000040/not-profile.webp')`,
+          ),
+          /row-level security|policy/i,
+        );
+        await db.query(
+          'DELETE FROM storage.objects WHERE bucket_id = $1 AND name = $2',
+          ['profile_images', path],
+        );
+        assert.deepEqual((await db.query('SELECT name FROM storage.objects')).rows, []);
+      } finally {
+        await db.exec('RESET ROLE');
+      }
+    }
+
+    await db.exec(`
+      INSERT INTO storage.objects (bucket_id, name)
+      VALUES ('profile_images', '00000000-0000-0000-0000-000000000040/profile.webp');
+    `);
+    await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, ['00000000-0000-0000-0000-000000000043']);
+    await db.exec('SET ROLE authenticated');
+    try {
+      await assert.rejects(
+        db.query(
+          `INSERT INTO storage.objects (bucket_id, name)
+           VALUES ('profile_images', '00000000-0000-0000-0000-000000000040/member.webp')`,
+        ),
+        /row-level security|policy/i,
+      );
+      assert.deepEqual((await db.query('SELECT name FROM storage.objects')).rows, []);
+      assert.deepEqual(
+        (await db.query(
+          `DELETE FROM storage.objects
+           WHERE bucket_id = 'profile_images'
+           RETURNING name`,
+        )).rows,
+        [],
+      );
+    } finally {
+      await db.exec('RESET ROLE');
+    }
+    assert.deepEqual(
+      (await db.query('SELECT name FROM storage.objects')).rows,
+      [{ name: '00000000-0000-0000-0000-000000000040/profile.webp' }],
+    );
+  } finally {
+    await db.close();
+  }
+});
 
 test('member product catalog exposes active products to members and all products to staff', async () => {
   const initialSchema = await readFile(migrationPath, 'utf8');

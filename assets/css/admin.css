@@ -355,6 +355,13 @@ body[data-page="admin-dashboard"] {
 #create-member-modal .admin-field,
 #create-member-modal .admin-field select,
 #qr-viewer-modal .admin-field select { cursor: pointer; }
+#create-member-modal .admin-field input[type="file"] { min-height: 44px; border-color: #697386; cursor: pointer; }
+#create-member-modal .admin-field input[type="file"]:hover { border-color: #475569; }
+#create-member-modal .admin-field input[type="file"]:active { border-color: #475569; background-color: #f1f5f9; }
+#create-member-modal .admin-field input[type="file"]:disabled { cursor: not-allowed; }
+html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file"]:hover { border-color: #8b95a5; }
+html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file"]:active { border-color: #8b95a5; background-color: #282f38; }
+html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file"]:focus-visible { border-color: #f97316; outline: 2px solid #f97316; outline-offset: 2px; }
 .admin-field input:not([type="checkbox"]):not([type="radio"]),
 .admin-search input:not([type="checkbox"]):not([type="radio"]) { cursor: text; }
 .admin-button--quiet { border-color: #d7dde5; color: #263244; background: #fff; }
@@ -480,6 +487,11 @@ body[data-page="admin-dashboard"] {
 .admin-scanner-tips li + li { margin-top: 10px; }
 .admin-scanner-identity { display: grid; gap: 12px; margin-top: 16px; padding-top: 14px; border-top: 1px solid #e5e9ef; }
 .admin-scanner-identity[hidden] { display: none; }
+.admin-scanner-profile { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.admin-scanner-profile[hidden],
+.admin-scanner-profile img[hidden] { display: none; }
+.admin-scanner-profile img { flex: 0 0 96px; width: 96px; height: 96px; border: 1px solid #d7dde5; border-radius: 6px; object-fit: cover; }
+.admin-scanner-profile p { min-width: 0; margin: 0; color: #5f6b7b; overflow-wrap: anywhere; }
 .admin-scanner-identity dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; }
 .admin-scanner-identity dt { color: #5f6b7b; }
 .admin-scanner-identity dd { min-width: 0; margin: 0; color: #111827; font-weight: 700; overflow-wrap: anywhere; }
@@ -825,6 +837,7 @@ html[data-admin-theme="dark"] .admin-dash-revenue-metrics span,
 html[data-admin-theme="dark"] .admin-dash-revenue-metrics small,
 html[data-admin-theme="dark"] .admin-dash-source,
 html[data-admin-theme="dark"] .admin-scanner-note,
+html[data-admin-theme="dark"] .admin-scanner-profile p,
 html[data-admin-theme="dark"] .admin-scanner-tips,
 html[data-admin-theme="dark"] .admin-scanner-identity dt,
 html[data-admin-theme="dark"] .admin-scanner-recent-list small,
@@ -1037,6 +1050,7 @@ html[data-admin-theme="dark"] .admin-dash-chart-value { color: var(--admin-text)
 html[data-admin-theme="dark"] .admin-dash-chart-grid,
 html[data-admin-theme="dark"] .admin-dash-chart-point,
 html[data-admin-theme="dark"] .admin-scanner-identity,
+html[data-admin-theme="dark"] .admin-scanner-profile img,
 html[data-admin-theme="dark"] .admin-scanner-recent-list li,
 html[data-admin-theme="dark"] .admin-qr-record,
 html[data-admin-theme="dark"] .admin-pencairan-form,

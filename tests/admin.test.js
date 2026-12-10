@@ -18,6 +18,9 @@ const {
   getAdminModules,
   canAccessAdminModule,
   getDashboardCounts,
+  enumerateAttendanceCameras,
+  startAttendanceCamera,
+  stopActiveAttendanceCamera,
   saveEmployeeAttendance,
   saveMemberAttendance,
   decodeAttendancePayload,
@@ -28,6 +31,8 @@ const {
   loadOptionalScript,
   localDate,
   deleteRejectedProductProof,
+  mapAdminWorkspace,
+  convertMemberProfileImage,
 } = require('../assets/js/admin.js');
 
 test.afterEach(() => {
@@ -45,6 +50,233 @@ const ADMIN_TABLES = [
 function createAdminWorkspace(overrides = {}) {
   return Object.fromEntries(ADMIN_TABLES.map((table) => [table, overrides[table] || []]));
 }
+
+function withMemberImageBrowser(options, callback) {
+  const previousBitmap = Object.getOwnPropertyDescriptor(global, 'createImageBitmap');
+  const previousDocument = Object.getOwnPropertyDescriptor(global, 'document');
+  const calls = [];
+  global.createImageBitmap = async (file) => {
+    calls.push(`decode:${file.type}`);
+    options.events?.push(`decode:${file.type}`);
+    if (options.decodeError) throw new Error('Gambar tidak dapat dibaca.');
+    return { width: 2, height: 1, close() {} };
+  };
+  global.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return {
+        getContext: () => ({ drawImage() {} }),
+        toBlob(resolve, type) {
+          calls.push(`encode:${type}`);
+          options.events?.push(`encode:${type}`);
+          if (options.encoderUnavailable) resolve(null);
+          else resolve(new Blob(['webp fixture'], { type: options.encodedType || 'image/webp' }));
+        },
+      };
+    },
+  };
+  return Promise.resolve()
+    .then(() => callback(calls))
+    .finally(() => {
+      if (previousBitmap) Object.defineProperty(global, 'createImageBitmap', previousBitmap);
+      else delete global.createImageBitmap;
+      if (previousDocument) Object.defineProperty(global, 'document', previousDocument);
+      else delete global.document;
+    });
+}
+
+function createMemberPhotoFixture(type = 'image/png') {
+  return new Blob(['image fixture'], { type });
+}
+
+test('admin workspace maps profile photo paths for account and operational members', () => {
+  const accountId = 'account-profile-id';
+  const accountMemberId = 'account-member-id';
+  const operationalId = 'operational-member-id';
+  const result = mapAdminWorkspace({
+    user_profiles: [{
+      id: accountId,
+      full_name: 'Member Akun',
+      role: 'member',
+      account_status: 'aktif',
+    }],
+    members: [
+      { id: accountMemberId, profile_id: accountId, profile_image_path: `${accountMemberId}/profile.webp` },
+      { id: operationalId, profile_id: null, profile_image_path: `${operationalId}/profile.webp` },
+    ],
+  });
+
+  assert.equal(result.users.find((user) => user.id_user === accountId).profileImagePath, `${accountMemberId}/profile.webp`);
+  assert.equal(result.users.find((user) => user.id_user === operationalId).profileImagePath, `${operationalId}/profile.webp`);
+});
+
+test('member profile images convert readable PNG and JPEG files to WebP', async () => {
+  await withMemberImageBrowser({}, async (calls) => {
+    for (const type of ['image/png', 'image/jpeg']) {
+      const image = await convertMemberProfileImage(createMemberPhotoFixture(type));
+      assert.equal(image.type, 'image/webp');
+    }
+    assert.deepEqual(calls, [
+      'decode:image/png', 'encode:image/webp',
+      'decode:image/jpeg', 'encode:image/webp',
+    ]);
+  });
+});
+
+test('member profile image conversion rejects unsupported, unreadable, and non-WebP encoding', async () => {
+  await assert.rejects(
+    convertMemberProfileImage(createMemberPhotoFixture('application/pdf')),
+    /Pilih file gambar yang didukung/,
+  );
+  await withMemberImageBrowser({ decodeError: true }, async () => {
+    await assert.rejects(convertMemberProfileImage(createMemberPhotoFixture()), /tidak dapat dibaca/);
+  });
+  await withMemberImageBrowser({ encodedType: 'image/png' }, async () => {
+    await assert.rejects(convertMemberProfileImage(createMemberPhotoFixture()), /WebP tidak tersedia/);
+  });
+  await withMemberImageBrowser({ encoderUnavailable: true }, async () => {
+    await assert.rejects(convertMemberProfileImage(createMemberPhotoFixture()), /WebP tidak tersedia/);
+  });
+});
+
+test('member registration uploads and saves a converted photo after creating the member', async () => {
+  const memberListeners = new Map();
+  const calls = [];
+  const flow = [];
+  const photoFile = createMemberPhotoFixture('image/jpeg');
+  const fileInput = { name: 'profile_image', value: 'portrait.jpg', files: [photoFile] };
+  const form = {
+    dataset: {},
+    elements: [
+      { name: 'full_name', value: 'Budi' },
+      { name: 'email', value: 'budi@example.test' },
+      fileInput,
+    ],
+    querySelector(selector) { return selector === '[name="profile_image"]' ? fileInput : null; },
+    addEventListener(type, listener) { memberListeners.set(type, listener); },
+    reset() { this.wasReset = true; },
+  };
+  const message = { textContent: '', className: '' };
+  const notice = { hidden: true, textContent: '', className: '' };
+  const workspace = createAdminWorkspace();
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberMessage: message,
+    adminGlobalNotice: notice,
+    qrViewerModal: createRegistrationQrViewerModal(),
+    dataAccess: createDataAccess(workspace, {
+      createAdminMember: async (values) => {
+        calls.push(['create', values]);
+        flow.push('create');
+        workspace.members.push({
+          id: 'MEM-PHOTO', profile_id: null, member_number: 1, full_name: values.full_name,
+          email: values.email, status: 'aktif',
+        });
+        return { data: { id: 'MEM-PHOTO' }, error: null };
+      },
+      uploadMemberProfileImage: async (memberId, blob) => {
+        calls.push(['upload', memberId, blob]);
+        flow.push('upload');
+        return { data: { path: `${memberId}/profile.webp` }, error: null };
+      },
+      updateAdminMemberProfileImage: async (memberId, path) => {
+        calls.push(['persist', memberId, path]);
+        flow.push('persist');
+        return { data: { id: memberId }, error: null };
+      },
+    }),
+  });
+  await harness.ready;
+
+  await withMemberImageBrowser({ events: flow }, async (browserCalls) => {
+    await memberListeners.get('submit')({ target: form, preventDefault() {} });
+    assert.deepEqual(browserCalls, ['decode:image/jpeg', 'encode:image/webp']);
+  });
+
+  assert.deepEqual(calls.map(([type]) => type), ['create', 'upload', 'persist']);
+  assert.deepEqual(flow, ['decode:image/jpeg', 'encode:image/webp', 'create', 'upload', 'persist']);
+  assert.equal(calls[0][1].profile_image, undefined);
+  assert.equal(calls[1][1], 'MEM-PHOTO');
+  assert.equal(calls[1][2].type, 'image/webp');
+  assert.deepEqual(calls[2], ['persist', 'MEM-PHOTO', 'MEM-PHOTO/profile.webp']);
+  assert.equal(notice.textContent, 'Member berhasil didaftarkan.');
+});
+
+test('member registration reports a conversion failure before creating the member', async () => {
+  const memberListeners = new Map();
+  const photoFile = createMemberPhotoFixture('application/pdf');
+  const fileInput = { name: 'profile_image', value: 'document.pdf', files: [photoFile] };
+  const form = {
+    dataset: {},
+    elements: [{ name: 'full_name', value: 'Budi' }, fileInput],
+    querySelector(selector) { return selector === '[name="profile_image"]' ? fileInput : null; },
+    addEventListener(type, listener) { memberListeners.set(type, listener); },
+    reset() {},
+  };
+  const message = { textContent: '', className: '' };
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberMessage: message,
+  });
+  let createCalls = 0;
+  harness.dataAccess.createAdminMember = async () => { createCalls += 1; return { data: { id: 'MEM-NEW' }, error: null }; };
+  await harness.ready;
+
+  await memberListeners.get('submit')({ target: form, preventDefault() {} });
+
+  assert.equal(createCalls, 0);
+  assert.match(message.textContent, /Pilih file gambar yang didukung/);
+});
+
+test('member registration reports an explicit partial result when photo upload or saving fails', async () => {
+  for (const failure of ['upload', 'persist']) {
+    const memberListeners = new Map();
+    const fileInput = { name: 'profile_image', value: 'portrait.png', files: [createMemberPhotoFixture()] };
+    const form = {
+      dataset: {},
+      elements: [{ name: 'full_name', value: 'Budi' }, fileInput],
+      querySelector(selector) { return selector === '[name="profile_image"]' ? fileInput : null; },
+      addEventListener(type, listener) { memberListeners.set(type, listener); },
+      reset() {},
+    };
+    const notice = { hidden: true, textContent: '', className: '' };
+    const workspace = createAdminWorkspace();
+    const harness = createAdminHarness(createStorage(), {
+      createMemberForm: form,
+      adminGlobalNotice: notice,
+      qrViewerModal: createRegistrationQrViewerModal(),
+      dataAccess: createDataAccess(workspace, {
+        createAdminMember: async (values) => {
+          workspace.members.push({
+            id: `MEM-${failure}`, profile_id: null, full_name: values.full_name,
+            email: '', status: 'aktif',
+          });
+          return { data: { id: `MEM-${failure}` }, error: null };
+        },
+        uploadMemberProfileImage: async () => failure === 'upload'
+          ? { data: null, error: new Error('Storage tidak tersedia.') }
+          : { data: { path: `MEM-${failure}/profile.webp` }, error: null },
+        updateAdminMemberProfileImage: async () => ({ data: null, error: new Error('Path foto gagal disimpan.') }),
+      }),
+    });
+    await harness.ready;
+
+    await withMemberImageBrowser({}, async () => {
+      await memberListeners.get('submit')({ target: form, preventDefault() {} });
+    });
+
+    assert.equal(workspace.members.length, 1);
+    assert.match(notice.textContent, /Member berhasil didaftarkan, tetapi foto profil tidak tersimpan/);
+    assert.doesNotMatch(notice.textContent, /^Member berhasil didaftarkan\.$/);
+  }
+});
+
+test('member registration photo picker has a visible label and accepts optional images', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+
+  assert.match(html, /<label[^>]*for="create-member-profile-image"[^>]*><span>Foto profil \(opsional\)<\/span>/);
+  assert.match(html, /<input[^>]*id="create-member-profile-image"[^>]*type="file"[^>]*accept="image\/\*"/);
+});
 
 function createDataAccess(workspace, overrides = {}) {
   return {
@@ -116,6 +348,9 @@ function createAdminHarness(storage, documentOptions = {}) {
       if (selector === '#admin-main') return main;
       if (selector === '[data-admin-theme-toggle]') return themeToggle;
       if (selector === '#create-member-form') return documentOptions.createMemberForm || null;
+      if (selector === '#create-member-message') return documentOptions.createMemberMessage || null;
+      if (selector === '#admin-global-notice') return documentOptions.adminGlobalNotice || null;
+      if (selector === '#create-member-modal [data-bs-dismiss="modal"]') return documentOptions.createMemberModalClose || null;
       if (selector === '#cashier-receipt-modal') return documentOptions.cashierReceiptModal || null;
       if (selector === '#qr-viewer-modal') return documentOptions.qrViewerModal || null;
       if (selector === '[data-admin-module-panel]:not([hidden])') {
@@ -131,6 +366,7 @@ function createAdminHarness(storage, documentOptions = {}) {
     querySelectorAll: (selector) => {
       if (selector === '[data-admin-module-panel]') return Object.values(panels);
       if (selector === '[data-admin-logout]') return documentOptions.logoutButton ? [documentOptions.logoutButton] : [];
+      if (selector === '[data-action="show-qr-record"]') return documentOptions.qrRecordButtons || [];
       return [];
     },
     createElement: documentOptions.createElement || (() => ({ click() {} })),
@@ -148,6 +384,29 @@ function createAdminHarness(storage, documentOptions = {}) {
     location: documentOptions.location,
   });
   return { listeners, main, document, ready, workspace, dataAccess, themeToggle };
+}
+
+function createRegistrationQrViewerModal() {
+  const image = {
+    dataset: {},
+    classList: { remove() {}, contains: () => false },
+    removeAttribute() {},
+    replaceChildren() {},
+    setAttribute() {},
+  };
+  const downloadButton = { dataset: {} };
+  return {
+    dataset: {},
+    style: {},
+    addEventListener() {},
+    classList: { add() {}, remove() {} },
+    setAttribute() {},
+    querySelector(selector) {
+      if (selector === '[data-qr-viewer-image]') return image;
+      if (selector === '[data-qr-viewer-download]') return downloadButton;
+      return null;
+    },
+  };
 }
 
 function createThemeToggle() {
@@ -198,6 +457,16 @@ function createScannerPanel() {
   const nodes = {
     '[data-scanner-identity]': { hidden: true },
     '[data-scanner-empty]': { hidden: false, textContent: '' },
+    '[data-scanner-profile-image]': {
+      hidden: true,
+      src: '',
+      alt: '',
+      onerror: null,
+      removeAttribute(name) { if (name === 'src') this.src = ''; },
+      setAttribute(name, value) { if (name === 'src') this.src = value; },
+    },
+    '[data-scanner-photo-state]': { hidden: false, textContent: 'Foto profil tidak tersedia.' },
+    '[data-scanner-photo]': { hidden: false },
     '[data-scanner-name]': { textContent: '' },
     '[data-scanner-category]': { textContent: '' },
     '[data-scanner-record-id]': { textContent: '' },
@@ -219,6 +488,19 @@ function createScannerPanel() {
     closest: (selector) => selector === '[data-admin-content]' ? content : null,
   };
   return { content, input, nodes };
+}
+
+function scannerPayloadEvent(content, input, payload) {
+  input.value = payload;
+  const form = {
+    matches: (selector) => selector === '[data-scanner-payload-form]',
+    elements: { namedItem: (name) => name === 'payload' ? input : null },
+    closest: (selector) => selector === '[data-admin-content]' ? content : null,
+  };
+  return {
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-scanner-payload-form]' ? form : null },
+  };
 }
 
 test('admin shows a skeleton while Supabase is pending and only renders the active module', async () => {
@@ -488,6 +770,14 @@ function createCameraEnumerationHarness(cameras) {
     closest: (selector) => selector === '[data-admin-content]' ? content : null,
   };
   const previousScanner = global.Html5Qrcode;
+  const previousMediaDevices = global.navigator?.mediaDevices;
+  global.navigator.mediaDevices = {
+    enumerateDevices: async () => cameras.map((camera) => ({
+      kind: 'videoinput',
+      deviceId: camera.id,
+      label: camera.label,
+    })),
+  };
   class ScannerStub {}
   ScannerStub.getCameras = async () => cameras;
   global.Html5Qrcode = ScannerStub;
@@ -506,6 +796,8 @@ function createCameraEnumerationHarness(cameras) {
     cameraPreview,
     mirrorCheckbox,
     restoreScanner() {
+      if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+      else delete global.navigator.mediaDevices;
       if (previousScanner === undefined) delete global.Html5Qrcode;
       else global.Html5Qrcode = previousScanner;
     },
@@ -1131,11 +1423,15 @@ test('new cashier member registration automatically creates its QR', async () =>
     });
     return { data: { id: 'MEM-NEW' }, error: null };
   };
+  harness.dataAccess.uploadMemberProfileImage = async () => {
+    assert.fail('Registration without a photo must not upload an image.');
+  };
   await harness.ready;
   await memberListeners.get('submit')({ target: form, preventDefault() {} });
   assert.equal(harness.workspace.qr_codes.length, 1);
   assert.equal(harness.workspace.qr_codes[0].category, 'member');
   assert.equal(harness.workspace.qr_codes[0].member_id, 'MEM-NEW');
+  assert.equal(form.wasReset, true);
 });
 
 test('QR viewer download button saves a PNG and reports success', async () => {
@@ -1717,10 +2013,289 @@ test('scanner preview mirror toggles preview only and defaults off', async () =>
   }
 });
 
+test('admin page loads jsQR before the admin entry script', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  const jsqr = html.indexOf('jsQR');
+  const admin = html.indexOf('assets/js/admin.js');
+  assert.notEqual(jsqr, -1);
+  assert.ok(jsqr < admin);
+});
+
+test('attendance camera uses jsQR frame decoding exactly once', async () => {
+  const tracks = [{ stop() { this.stopped = true; } }];
+  const stream = { getTracks: () => tracks };
+  const video = {
+    readyState: 0,
+    HAVE_ENOUGH_DATA: 4,
+    videoWidth: 640,
+    videoHeight: 480,
+    srcObject: null,
+    style: {},
+    setAttribute() {},
+    play: async function () {},
+  };
+  const context = {
+    options: null,
+    getImageDataCalls: [],
+    drawImage() {},
+    getImageData(x, y, width, height) {
+      this.getImageDataCalls.push([x, y, width, height]);
+      return { data: new Uint8ClampedArray(width * height * 4), width, height };
+    },
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext(type, options) {
+      assert.equal(type, '2d');
+      context.options = options;
+      return context;
+    },
+  };
+  const preview = {
+    replaceChildren() { this.children = []; },
+    appendChild(child) { this.child = child; },
+  };
+  const select = { value: 'camera-1' };
+  const startButton = { disabled: false };
+  const stopButton = { disabled: true };
+  const feedback = { textContent: '', className: '', classList: { toggle() {} } };
+  const container = {
+    ownerDocument: { createElement: (tag) => tag === 'canvas' ? canvas : video },
+    querySelector(selector) {
+      return {
+        '#admin-scanner-camera': preview,
+        '[data-scanner-camera-select]': select,
+        '[data-action="scanner-start"]': startButton,
+        '[data-action="scanner-stop"]': stopButton,
+        '[data-scanner-feedback]': feedback,
+      }[selector] || null;
+    },
+  };
+  let rafCallback;
+  let rafId = 41;
+  let cancelledRaf = null;
+  const previousRequestAnimationFrame = global.requestAnimationFrame;
+  const previousCancelAnimationFrame = global.cancelAnimationFrame;
+  const previousJsqr = global.jsQR;
+  const previousMediaDevices = global.navigator?.mediaDevices;
+  const previousDocument = global.document;
+  global.requestAnimationFrame = (callback) => { rafCallback = callback; return rafId; };
+  global.cancelAnimationFrame = (id) => { cancelledRaf = id; };
+  global.navigator.mediaDevices = {
+    getUserMedia: async (constraints) => {
+      assert.deepEqual(constraints, { video: { deviceId: { exact: 'camera-1' } }, audio: false });
+      return stream;
+    },
+  };
+  global.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return canvas;
+    },
+  };
+  global.jsQR = (data, width, height, options) => {
+    assert.equal(data.constructor.name, 'Uint8ClampedArray');
+    assert.equal(width, 640);
+    assert.equal(height, 480);
+    assert.deepEqual(options, { inversionAttempts: 'dontInvert' });
+    return { data: 'member:MEM-SCAN-1' };
+  };
+  try {
+    let scans = 0;
+    await startAttendanceCamera(container, (...args) => {
+      scans += 1;
+      assert.equal(args[1], 'member:MEM-SCAN-1');
+      assert.deepEqual(args[2], { fromCamera: true });
+    });
+    assert.equal(preview.child, video);
+    assert.deepEqual(context.options, { willReadFrequently: true });
+
+    rafCallback();
+    assert.equal(scans, 0, 'frame is gated until video has enough data');
+    video.readyState = video.HAVE_ENOUGH_DATA;
+    rafCallback();
+    assert.equal(scans, 1);
+    rafCallback();
+    assert.equal(scans, 1, 'valid payload is forwarded only once');
+
+    await stopActiveAttendanceCamera(container);
+    assert.equal(tracks[0].stopped, true);
+    assert.equal(video.srcObject, null);
+    assert.equal(cancelledRaf, rafId);
+  } finally {
+    if (previousRequestAnimationFrame) global.requestAnimationFrame = previousRequestAnimationFrame;
+    else delete global.requestAnimationFrame;
+    if (previousCancelAnimationFrame) global.cancelAnimationFrame = previousCancelAnimationFrame;
+    else delete global.cancelAnimationFrame;
+    if (previousJsqr) global.jsQR = previousJsqr;
+    else delete global.jsQR;
+    if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+    else delete global.navigator.mediaDevices;
+    if (previousDocument) global.document = previousDocument;
+    else delete global.document;
+  }
+});
+
+test('stopping during getUserMedia prevents a stale camera stream from reopening', async () => {
+  let resolveStream;
+  const track = { stopped: false, stop() { this.stopped = true; } };
+  const stream = {
+    getTracks: () => [track],
+  };
+  const video = {
+    readyState: 0,
+    HAVE_ENOUGH_DATA: 4,
+    videoWidth: 640,
+    videoHeight: 480,
+    srcObject: null,
+    setAttribute() {},
+    play: async function () {},
+  };
+  const canvas = { getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray() }) }) };
+  const preview = { replaceChildren() {}, appendChild() {} };
+  const select = { value: 'camera-1' };
+  const startButton = { disabled: false };
+  const stopButton = { disabled: true };
+  const feedback = { textContent: '', className: '', classList: { toggle() {} } };
+  const container = {
+    ownerDocument: { createElement: (tag) => tag === 'video' ? video : canvas },
+    querySelector(selector) {
+      return {
+        '#admin-scanner-camera': preview,
+        '[data-scanner-camera-select]': select,
+        '[data-action="scanner-start"]': startButton,
+        '[data-action="scanner-stop"]': stopButton,
+        '[data-scanner-feedback]': feedback,
+      }[selector] || null;
+    },
+  };
+  const previousJsqr = global.jsQR;
+  const previousMediaDevices = global.navigator?.mediaDevices;
+  const previousDocument = global.document;
+  global.jsQR = () => null;
+  global.navigator.mediaDevices = {
+    getUserMedia: () => new Promise((resolve) => {
+      resolveStream = resolve;
+    }),
+  };
+  global.document = { createElement: (tag) => tag === 'video' ? video : canvas };
+  try {
+    const start = startAttendanceCamera(container, () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    const stop = stopActiveAttendanceCamera(container);
+    resolveStream(stream);
+    await Promise.all([start, stop]);
+    assert.equal(track.stopped, true);
+    assert.equal(video.srcObject, null);
+    assert.equal(startButton.disabled, false);
+    assert.equal(stopButton.disabled, true);
+  } finally {
+    if (previousJsqr) global.jsQR = previousJsqr;
+    else delete global.jsQR;
+    if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+    else delete global.navigator.mediaDevices;
+    if (previousDocument) global.document = previousDocument;
+    else delete global.document;
+  }
+});
+
+test('frame processing exceptions stop the camera and show explicit feedback', async () => {
+  const tracks = [{ stopped: false, stop() { this.stopped = true; } }];
+  const stream = { getTracks: () => tracks };
+  const video = {
+    readyState: 4,
+    HAVE_ENOUGH_DATA: 4,
+    videoWidth: 640,
+    videoHeight: 480,
+    srcObject: null,
+    setAttribute() {},
+    play: async function () {},
+  };
+  const context = {
+    drawImage() { throw new Error('draw failed'); },
+    getImageData() { return { data: new Uint8ClampedArray() }; },
+  };
+  const canvas = { width: 0, height: 0, getContext: () => context };
+  const preview = { replaceChildren() {}, appendChild() {} };
+  const select = { value: 'camera-1' };
+  const startButton = { disabled: false };
+  const stopButton = { disabled: true };
+  const feedback = { textContent: '', className: '', classList: { toggle() {} } };
+  const container = {
+    ownerDocument: { createElement: (tag) => tag === 'video' ? video : canvas },
+    querySelector(selector) {
+      return {
+        '#admin-scanner-camera': preview,
+        '[data-scanner-camera-select]': select,
+        '[data-action="scanner-start"]': startButton,
+        '[data-action="scanner-stop"]': stopButton,
+        '[data-scanner-feedback]': feedback,
+      }[selector] || null;
+    },
+  };
+  let frame;
+  const previousJsqr = global.jsQR;
+  const previousMediaDevices = global.navigator?.mediaDevices;
+  const previousDocument = global.document;
+  const previousRequestAnimationFrame = global.requestAnimationFrame;
+  global.jsQR = () => null;
+  global.navigator.mediaDevices = { getUserMedia: async () => stream };
+  global.document = { createElement: (tag) => tag === 'video' ? video : canvas };
+  global.requestAnimationFrame = (callback) => { frame = callback; return 73; };
+  try {
+    await startAttendanceCamera(container, () => {});
+    frame();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(tracks[0].stopped, true);
+    assert.match(feedback.textContent, /Pemrosesan kamera gagal|kamera dihentikan/i);
+  } finally {
+    if (previousJsqr) global.jsQR = previousJsqr;
+    else delete global.jsQR;
+    if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+    else delete global.navigator.mediaDevices;
+    if (previousDocument) global.document = previousDocument;
+    else delete global.document;
+    if (previousRequestAnimationFrame) global.requestAnimationFrame = previousRequestAnimationFrame;
+    else delete global.requestAnimationFrame;
+  }
+});
+
+test('attendance camera reports missing jsQR and permission errors explicitly', async () => {
+  const feedback = { textContent: '', className: '', classList: { toggle() {} } };
+  const container = {
+    querySelector(selector) {
+      return selector === '[data-scanner-camera-select]'
+        ? { value: 'camera-1' }
+        : selector === '[data-scanner-feedback]' ? feedback : null;
+    },
+  };
+  const previousJsqr = global.jsQR;
+  delete global.jsQR;
+  try {
+    await startAttendanceCamera(container, () => {});
+    assert.match(feedback.textContent, /pustaka jsQR|jsQR.*tidak tersedia/i);
+
+    global.jsQR = () => null;
+    const previousMediaDevices = global.navigator?.mediaDevices;
+    global.navigator.mediaDevices = {
+      getUserMedia: async () => { throw { name: 'NotAllowedError', message: 'Permission denied' }; },
+      enumerateDevices: async () => [],
+    };
+    await startAttendanceCamera(container, () => {});
+    assert.match(feedback.textContent, /Izin kamera ditolak/);
+    if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+    else delete global.navigator.mediaDevices;
+  } finally {
+    if (previousJsqr) global.jsQR = previousJsqr;
+    else delete global.jsQR;
+  }
+});
+
 test('camera scan records automatically once while the RPC is in flight', async () => {
   let resolveScan;
   let scanCalls = 0;
-  let cameraCallback;
+  let frameCallback;
   let markCameraStarted;
   let workspaceLoads = 0;
   let cameraStops = 0;
@@ -1762,10 +2337,33 @@ test('camera scan records automatically once while the RPC is in flight', async 
     '[data-action="scanner-start"]': { disabled: false },
     '[data-action="scanner-stop"]': { disabled: true },
   };
+  const tracks = [{ stop() { cameraStops += 1; } }];
+  const stream = { getTracks: () => tracks };
+  const video = {
+    readyState: 4,
+    HAVE_ENOUGH_DATA: 4,
+    videoWidth: 640,
+    videoHeight: 480,
+    srcObject: null,
+    setAttribute() {},
+    play: async function () {},
+  };
+  const context = {
+    drawImage() {},
+    getImageData() { return { data: new Uint8ClampedArray([0]) }; },
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => context,
+  };
+  const preview = { replaceChildren() {}, appendChild() {} };
+  nodes['#admin-scanner-camera'] = preview;
   const scannerContent = {
     innerHTML: '',
     classList: { add() {}, remove() {} },
-    querySelector: (selector) => nodes[selector] || null,
+    ownerDocument: { createElement: (tag) => tag === 'video' ? video : canvas },
+    querySelector: (selector) => selector === '#admin-scanner-camera' ? preview : (nodes[selector] || null),
     querySelectorAll: (selector) => selector.includes('scanner-check-')
       ? [nodes['[data-action="scanner-check-in"]'], nodes['[data-action="scanner-check-out"]']]
       : [],
@@ -1773,17 +2371,21 @@ test('camera scan records automatically once while the RPC is in flight', async 
   };
   const dashboardContent = { innerHTML: '', classList: { add() {}, remove() {} } };
   const previousScanner = global.Html5Qrcode;
-  class ScannerStub {
-    async start(cameraId, config, onSuccess) {
-      assert.equal(cameraId, 'camera-1');
-      assert.equal(config.fps, 10);
-      cameraCallback = onSuccess;
+  const previousJsqr = global.jsQR;
+  const previousMediaDevices = global.navigator?.mediaDevices;
+  const previousRequestAnimationFrame = global.requestAnimationFrame;
+  const previousCancelAnimationFrame = global.cancelAnimationFrame;
+  let qrPayload = null;
+  global.jsQR = () => qrPayload ? { data: qrPayload } : null;
+  global.navigator.mediaDevices = {
+    getUserMedia: async (constraints) => {
+      assert.deepEqual(constraints, { video: { deviceId: { exact: 'camera-1' } }, audio: false });
       markCameraStarted();
-    }
-    async stop() { cameraStops += 1; }
-    async clear() {}
-  }
-  global.Html5Qrcode = ScannerStub;
+      return stream;
+    },
+  };
+  global.requestAnimationFrame = (callback) => { frameCallback = callback; return 99; };
+  global.cancelAnimationFrame = () => {};
 
   try {
     const harness = createAdminHarness(createStorage(), {
@@ -1804,9 +2406,11 @@ test('camera scan records automatically once while the RPC is in flight', async 
     await harness.listeners.get('click')({ target: startTarget });
     await cameraStarted;
 
-    cameraCallback('not-a-valid-qr');
-    cameraCallback('MAXGYM:member:MEM-SCAN-1');
-    cameraCallback('MAXGYM:member:MEM-SCAN-1');
+    frameCallback();
+    qrPayload = 'MAXGYM:member:MEM-SCAN-1';
+    frameCallback();
+    frameCallback();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(scanCalls, 1);
     assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Scanner');
 
@@ -1819,6 +2423,14 @@ test('camera scan records automatically once while the RPC is in flight', async 
   } finally {
     if (previousScanner === undefined) delete global.Html5Qrcode;
     else global.Html5Qrcode = previousScanner;
+    if (previousJsqr) global.jsQR = previousJsqr;
+    else delete global.jsQR;
+    if (previousMediaDevices) global.navigator.mediaDevices = previousMediaDevices;
+    else delete global.navigator.mediaDevices;
+    if (previousRequestAnimationFrame) global.requestAnimationFrame = previousRequestAnimationFrame;
+    else delete global.requestAnimationFrame;
+    if (previousCancelAnimationFrame) global.cancelAnimationFrame = previousCancelAnimationFrame;
+    else delete global.cancelAnimationFrame;
   }
 });
 
@@ -1872,6 +2484,313 @@ test('USB scanner form submits one Enter-suffixed payload and refocuses after re
   assert.equal(input.value, '');
   assert.equal(input.focused, true);
   assert.match(content.querySelector('[data-scanner-feedback]').textContent, /masuk berhasil/i);
+});
+
+test('member attendance scan loads the signed profile photo for the scanned member', async () => {
+  const memberId = 'MEM-PHOTO-SCAN';
+  const profileImagePath = `${memberId}/profile.webp`;
+  const workspace = createAdminWorkspace({
+    members: [{
+      id: memberId,
+      profile_id: null,
+      full_name: 'Member Photo',
+      status: 'aktif',
+      profile_image_path: profileImagePath,
+    }],
+  });
+  const signedUrlPaths = [];
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: async (path) => {
+      signedUrlPaths.push(path);
+      return { data: { url: 'https://storage.example.test/signed-member-photo.webp' }, error: null };
+    },
+    scanAttendance: async () => ({ data: { action: 'check_in' }, error: null }),
+  });
+  const { content, input, nodes } = createScannerPanel();
+  nodes['[data-scanner-profile-image]'].src = 'https://storage.example.test/previous-member-photo.webp';
+  nodes['[data-scanner-profile-image]'].hidden = false;
+  nodes['[data-scanner-photo-state]'].hidden = true;
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${memberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const scannerMarkup = renderAdminModule('scanner', { data: makeAdminData() });
+  assert.match(scannerMarkup, /<img data-scanner-profile-image alt="" width="96" height="96" hidden>/);
+  assert.match(scannerMarkup, /data-scanner-photo-state role="status" aria-live="polite"/);
+  assert.deepEqual(signedUrlPaths, [profileImagePath, profileImagePath]);
+  assert.equal(nodes['[data-scanner-identity]'].hidden, false);
+  assert.equal(nodes['[data-scanner-profile-image]'].src, 'https://storage.example.test/signed-member-photo.webp');
+  assert.equal(nodes['[data-scanner-profile-image]'].alt, 'Foto profil Member Photo');
+  assert.equal(nodes['[data-scanner-profile-image]'].hidden, false);
+  assert.equal(nodes['[data-scanner-photo-state]'].hidden, true);
+  assert.match(nodes['[data-scanner-feedback]'].textContent, /masuk berhasil/i);
+});
+
+test('member attendance scan without a profile photo keeps identity and attendance available', async () => {
+  const memberId = 'MEM-NO-PHOTO';
+  const workspace = createAdminWorkspace({
+    members: [{ id: memberId, profile_id: null, full_name: 'Member Tanpa Foto', status: 'aktif' }],
+  });
+  let scanCalls = 0;
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: async () => {
+      assert.fail('A member without a photo path must not request a signed URL.');
+    },
+    scanAttendance: async () => {
+      scanCalls += 1;
+      return { data: { action: 'check_in' }, error: null };
+    },
+  });
+  const { content, input, nodes } = createScannerPanel();
+  nodes['[data-scanner-profile-image]'].src = 'https://storage.example.test/previous-member-photo.webp';
+  nodes['[data-scanner-profile-image]'].hidden = false;
+  nodes['[data-scanner-photo-state]'].hidden = true;
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${memberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(nodes['[data-scanner-identity]'].hidden, false);
+  assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Tanpa Foto');
+  assert.equal(nodes['[data-scanner-profile-image]'].hidden, true);
+  assert.equal(nodes['[data-scanner-photo-state]'].textContent, 'Foto profil tidak tersedia.');
+  assert.equal(nodes['[data-scanner-photo-state]'].hidden, false);
+  assert.equal(scanCalls, 1);
+  assert.equal(input.focused, true);
+});
+
+test('signed profile photo errors do not hide the scanned member or block attendance', async () => {
+  const memberId = 'MEM-PHOTO-ERROR';
+  const workspace = createAdminWorkspace({
+    members: [{
+      id: memberId,
+      profile_id: null,
+      full_name: 'Member Photo Error',
+      status: 'aktif',
+      profile_image_path: `${memberId}/profile.webp`,
+    }],
+  });
+  let scanCalls = 0;
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: async () => ({ data: null, error: new Error('Storage unavailable.') }),
+    scanAttendance: async () => {
+      scanCalls += 1;
+      return { data: { action: 'check_in' }, error: null };
+    },
+  });
+  const { content, input, nodes } = createScannerPanel();
+  nodes['[data-scanner-profile-image]'].src = 'https://storage.example.test/previous-member-photo.webp';
+  nodes['[data-scanner-profile-image]'].hidden = false;
+  nodes['[data-scanner-photo-state]'].hidden = true;
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${memberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(nodes['[data-scanner-identity]'].hidden, false);
+  assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Photo Error');
+  assert.equal(nodes['[data-scanner-profile-image]'].hidden, true);
+  assert.equal(nodes['[data-scanner-photo-state]'].textContent, 'Foto profil tidak tersedia.');
+  assert.equal(scanCalls, 1);
+  assert.match(nodes['[data-scanner-feedback]'].textContent, /masuk berhasil/i);
+});
+
+test('failed signed image load restores the no-photo state without blocking attendance', async () => {
+  const memberId = 'MEM-PHOTO-LOAD-ERROR';
+  const workspace = createAdminWorkspace({
+    members: [{
+      id: memberId,
+      profile_id: null,
+      full_name: 'Member Image Load Error',
+      status: 'aktif',
+      profile_image_path: `${memberId}/profile.webp`,
+    }],
+  });
+  let scanCalls = 0;
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: async () => ({
+      data: { url: 'https://storage.example.test/unavailable-member-photo.webp' },
+      error: null,
+    }),
+    scanAttendance: async () => {
+      scanCalls += 1;
+      return { data: { action: 'check_in' }, error: null };
+    },
+  });
+  const { content, input, nodes } = createScannerPanel();
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${memberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const image = nodes['[data-scanner-profile-image]'];
+  assert.equal(image.hidden, false);
+  assert.equal(nodes['[data-scanner-photo-state]'].hidden, true);
+  assert.equal(typeof image.onerror, 'function');
+  image.onerror();
+
+  assert.equal(image.hidden, true);
+  assert.equal(nodes['[data-scanner-photo-state]'].textContent, 'Foto profil tidak tersedia.');
+  assert.equal(nodes['[data-scanner-photo-state]'].hidden, false);
+  assert.equal(nodes['[data-scanner-identity]'].hidden, false);
+  assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Image Load Error');
+  assert.equal(scanCalls, 1);
+  assert.match(nodes['[data-scanner-feedback]'].textContent, /masuk berhasil/i);
+});
+
+test('late image load errors from an earlier scan cannot replace the current scan state', async () => {
+  const firstMemberId = 'MEM-PHOTO-ERROR-FIRST';
+  const secondMemberId = 'MEM-PHOTO-ERROR-SECOND';
+  const workspace = createAdminWorkspace({
+    members: [
+      {
+        id: firstMemberId,
+        profile_id: null,
+        full_name: 'Member Error First',
+        status: 'aktif',
+        profile_image_path: `${firstMemberId}/profile.webp`,
+      },
+      {
+        id: secondMemberId,
+        profile_id: null,
+        full_name: 'Member Error Second',
+        status: 'aktif',
+        profile_image_path: `${secondMemberId}/profile.webp`,
+      },
+    ],
+  });
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: async (path) => ({
+      data: { url: `https://storage.example.test/${path.split('/')[0]}.webp` },
+      error: null,
+    }),
+    scanAttendance: async () => ({ data: { action: 'check_in' }, error: null }),
+  });
+  const { content, input, nodes } = createScannerPanel();
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${firstMemberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+  const firstImageError = nodes['[data-scanner-profile-image]'].onerror;
+  assert.equal(typeof firstImageError, 'function');
+
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${secondMemberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+  firstImageError();
+
+  assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Error Second');
+  assert.equal(
+    nodes['[data-scanner-profile-image]'].src,
+    `https://storage.example.test/${secondMemberId}.webp`,
+  );
+  assert.equal(nodes['[data-scanner-profile-image]'].hidden, false);
+  assert.equal(nodes['[data-scanner-photo-state]'].hidden, true);
+  assert.equal(nodes['[data-scanner-identity]'].hidden, false);
+});
+
+test('out-of-order signed photo responses cannot replace a newer member scan', async () => {
+  const firstMemberId = 'MEM-PHOTO-FIRST';
+  const secondMemberId = 'MEM-PHOTO-SECOND';
+  const firstPath = `${firstMemberId}/profile.webp`;
+  const secondPath = `${secondMemberId}/profile.webp`;
+  const workspace = createAdminWorkspace({
+    members: [
+      { id: firstMemberId, profile_id: null, full_name: 'Member First', status: 'aktif', profile_image_path: firstPath },
+      { id: secondMemberId, profile_id: null, full_name: 'Member Second', status: 'aktif', profile_image_path: secondPath },
+    ],
+  });
+  const requests = [];
+  const dataAccess = createDataAccess(workspace, {
+    createMemberProfileImageUrl: (path) => new Promise((resolve) => requests.push({ path, resolve })),
+    scanAttendance: async () => ({ data: { action: 'check_in' }, error: null }),
+  });
+  const { content, input, nodes } = createScannerPanel();
+  nodes['[data-scanner-profile-image]'].src = 'https://storage.example.test/previous-member-photo.webp';
+  nodes['[data-scanner-profile-image]'].hidden = false;
+  nodes['[data-scanner-photo-state]'].hidden = true;
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+
+  await harness.ready;
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${firstMemberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+  const previousImage = nodes['[data-scanner-profile-image]'].src;
+  assert.equal(previousImage, '');
+
+  await harness.listeners.get('submit')(scannerPayloadEvent(content, input, `MAXGYM:member:${secondMemberId}`));
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(previousImage, '');
+  assert.equal(nodes['[data-scanner-profile-image]'].src, '');
+  assert.equal(nodes['[data-scanner-photo-state]'].textContent, 'Memuat foto profil...');
+  assert.deepEqual(requests.map((request) => request.path), [firstPath, firstPath, secondPath, secondPath]);
+  requests.filter((request) => request.path === secondPath).at(-1).resolve({
+    data: { url: 'https://storage.example.test/second-member-photo.webp' },
+    error: null,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nodes['[data-scanner-profile-image]'].src, 'https://storage.example.test/second-member-photo.webp');
+
+  requests.filter((request) => request.path === firstPath).at(-1).resolve({
+    data: { url: 'https://storage.example.test/first-member-photo.webp' },
+    error: null,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(nodes['[data-scanner-profile-image]'].src, 'https://storage.example.test/second-member-photo.webp');
+  assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Second');
 });
 
 test('pegawai scans write to employee attendance with a separate check-out time', () => {
@@ -3182,6 +4101,109 @@ test('finance statement groups paid income and separates expenses from paid payr
   assert.ok(finance.csvRows.every((row) => !row.join(' ').match(/Pending|Rejected|Budi/)));
 });
 
+test('finance performance summary counts unique paid transactions and payment methods for the selected date', () => {
+  const report = buildReport('keuangan', {
+    periodType: 'daily',
+    date: '2026-12-10',
+  }, makeAdminData({
+    serviceTransactions: [{
+      id_transaksi: 'TX-CASH', jenis_transaksi: 'gym_baru', total_bayar: 100000,
+      metode_bayar: 'tunai', status: 'disetujui', tgl_transaksi: '2026-12-10',
+      reviewedAt: '2026-12-10',
+    }],
+    serviceSales: [{
+      id: 'TX-CARD', method: 'kartu', total: 200000, status: 'Selesai',
+      date: '2026-12-10',
+      items: [
+        { name: 'Produk A', quantity: 1, subtotal: 120000 },
+        { name: 'Produk B', quantity: 1, subtotal: 80000 },
+      ],
+    }],
+    sales: [
+      { id: 'TX-TRANSFER', method: 'transfer', date: '2026-12-10', total: 300000, status: 'Selesai', items: [{ name: 'Produk', quantity: 1, subtotal: 300000 }] },
+      { id: 'TX-QRIS', method: 'qris', date: '2026-12-10', total: 400000, status: 'Selesai', items: [{ name: 'Produk', quantity: 1, subtotal: 400000 }] },
+      { id: 'TX-GESER', method: 'gesek_tunai', date: '2026-12-10', total: 500000, status: 'Selesai', items: [{ name: 'Produk', quantity: 1, subtotal: 500000 }] },
+      { id: 'TX-PENDING', method: 'tunai', date: '2026-12-10', total: 900000, status: 'menunggu', items: [{ name: 'Menunggu', quantity: 1, subtotal: 900000 }] },
+      { id: 'TX-OUTSIDE', method: 'transfer', date: '2026-12-11', total: 700000, status: 'Selesai', items: [{ name: 'Besok', quantity: 1, subtotal: 700000 }] },
+    ],
+    expenses: [
+      { id: 'EXP-A', date: '2026-12-10', description: 'Listrik', amount: 60000 },
+      { id: 'EXP-B', date: '2026-12-10', description: 'Air', amount: 90000 },
+      { id: 'EXP-OUTSIDE', date: '2026-12-11', description: 'Besok', amount: 50000 },
+    ],
+    payroll: [
+      { id: 'PAY-PAID', period: '2026-12', employee: 'Pegawai A', base: 40000, bonus: 10000, status: 'Dibayar', paidAt: '2026-12-10' },
+      { id: 'PAY-UNPAID', period: '2026-12', employee: 'Pegawai B', base: 80000, bonus: 0, status: 'Belum dibayar', paidAt: null },
+    ],
+  }));
+
+  assert.deepEqual(report.finance.performance, {
+    transactionCount: 5,
+    averageTransaction: 300000,
+    paymentMethods: [
+      { method: 'Tunai', count: 1, amount: 100000 },
+      { method: 'Kartu', count: 1, amount: 200000 },
+      { method: 'Transfer', count: 1, amount: 300000 },
+      { method: 'QRIS', count: 1, amount: 400000 },
+      { method: 'Gesek Tunai', count: 1, amount: 500000 },
+    ],
+    expenseCount: 2,
+    averageExpense: 75000,
+  });
+  assert.equal(report.finance.statementHeading, 'LAPORAN KEUANGAN HARIAN');
+  assert.equal(report.finance.totals.netProfit, 1300000);
+});
+
+test('finance performance summary uses zero averages when the selected period is empty', () => {
+  const report = buildReport('keuangan', {
+    periodType: 'daily',
+    date: '2026-12-12',
+  }, makeAdminData());
+  const weeklyReport = buildReport('keuangan', {
+    periodType: 'weekly',
+    date: '2026-12-10',
+  }, makeAdminData());
+
+  assert.deepEqual(report.finance.performance, {
+    transactionCount: 0,
+    averageTransaction: 0,
+    paymentMethods: [
+      { method: 'Tunai', count: 0, amount: 0 },
+      { method: 'Kartu', count: 0, amount: 0 },
+      { method: 'Transfer', count: 0, amount: 0 },
+      { method: 'QRIS', count: 0, amount: 0 },
+      { method: 'Gesek Tunai', count: 0, amount: 0 },
+    ],
+    expenseCount: 0,
+    averageExpense: 0,
+  });
+  assert.equal(weeklyReport.finance.statementHeading, 'LAPORAN KEUANGAN MINGGUAN');
+});
+
+test('finance performance summary reports unclassified payment methods separately and zeros empty periods', () => {
+  const report = buildReport('keuangan', {
+    periodType: 'daily',
+    date: '2026-12-10',
+  }, makeAdminData({
+    sales: [
+      { id: 'TX-UNKNOWN', method: 'voucher', date: '2026-12-10', total: 20000, status: 'Selesai', items: [{ name: 'Produk', quantity: 1, subtotal: 20000 }] },
+      { id: 'TX-MISSING', method: '', date: '2026-12-10', total: 10000, status: 'Selesai', items: [{ name: 'Produk', quantity: 1, subtotal: 10000 }] },
+    ],
+  }));
+  const emptyReport = buildReport('keuangan', {
+    periodType: 'daily',
+    date: '2026-12-12',
+  }, makeAdminData());
+
+  assert.deepEqual(report.finance.performance.paymentMethods.slice(-2), [
+    { method: 'Lainnya', count: 1, amount: 20000 },
+    { method: 'Tidak tercatat', count: 1, amount: 10000 },
+  ]);
+  assert.equal(report.finance.performance.transactionCount, 2);
+  assert.equal(report.finance.performance.averageTransaction, 15000);
+  assert.equal(emptyReport.finance.performance.transactionCount, 0);
+});
+
 test('empty financial statement has zero totals and empty detail groups', () => {
   const report = buildReport('keuangan', {
     periodType: 'daily',
@@ -3241,6 +4263,7 @@ test('financial report preview renders the statement layout and escapes gym sett
   assert.equal(preview.hidden, false);
   assert.match(preview.innerHTML, /admin-report-preview__table--finance/);
   assert.match(preview.innerHTML, /LAPORAN KEUANGAN/);
+  assert.match(preview.innerHTML, /LAPORAN KEUANGAN BULANAN/);
   assert.match(preview.innerHTML, /Pemasukan \(Penjualan Lunas\)/);
   assert.match(preview.innerHTML, /Pengeluaran Operasional/);
   assert.match(preview.innerHTML, /Gaji Pegawai/);
@@ -3249,13 +4272,28 @@ test('financial report preview renders the statement layout and escapes gym sett
   assert.match(preview.innerHTML, /LABA BERSIH/);
   assert.match(preview.innerHTML, /Layanan Gym<\/td><td>450\.000/);
   assert.match(preview.innerHTML, /Total Pemasukan<\/td><td>450\.000/);
+  assert.match(preview.innerHTML, /Ringkasan Kinerja Keuangan/);
+  assert.match(preview.innerHTML, /Jumlah Transaksi/);
+  assert.match(preview.innerHTML, /Metode Pembayaran/);
+  assert.match(preview.innerHTML, /Rata-rata Pengeluaran/);
   assert.match(preview.innerHTML, /admin-finance-table--wide/);
   assert.match(preview.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.doesNotMatch(preview.innerHTML, /<img src=x/);
 });
 
 test('financial report print, DOC, and CSV exports include the statement and totals', async () => {
-  const { listeners, ready } = createAdminHarness(createStorage());
+  const { listeners, ready } = createAdminHarness(createStorage(), {
+    workspace: {
+      sales: [{
+        id: 'SALE-EXPORT',
+        code: 'SALE-EXPORT',
+        created_at: '2026-12-10T05:00:00Z',
+        payment_method: 'transfer',
+        total_amount: 450000,
+        status: 'Selesai',
+      }],
+    },
+  });
   const card = {
     querySelector(selector) {
       if (selector === '[data-report-period-type="keuangan"]') return { value: 'monthly' };
@@ -3313,8 +4351,19 @@ test('financial report print, DOC, and CSV exports include the statement and tot
     const csvOutput = await blobs[1].text();
 
     assert.match(printOutput.join(''), /LAPORAN KEUANGAN/);
+    assert.match(printOutput.join(''), /Ringkasan Kinerja Keuangan/);
+    assert.match(printOutput.join(''), /LAPORAN KEUANGAN BULANAN/);
+    assert.match(printOutput.join(''), /Transfer/);
+    assert.match(printOutput.join(''), /450\.000/);
     assert.match(docOutput, /LABA BERSIH/);
+    assert.match(docOutput, /Ringkasan Kinerja Keuangan/);
+    assert.match(docOutput, /Transfer/);
+    assert.match(csvOutput, /Transfer/);
+    assert.match(csvOutput, /1 transaksi/);
+    assert.match(csvOutput, /Desember 2026/);
     assert.match(csvOutput, /Total Pemasukan/);
+    assert.match(csvOutput, /Metode Pembayaran/);
+    assert.match(csvOutput, /Jumlah Transaksi/);
     assert.match(csvOutput, /LABA BERSIH/);
     assert.match(csvOutput, /Desember 2026/);
   } finally {

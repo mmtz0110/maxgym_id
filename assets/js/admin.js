@@ -61,6 +61,7 @@
     },
   };
   const optionalScriptLoads = new WeakMap();
+  let attendancePhotoRequestSequence = 0;
 
   function loadOptionalScript(name, options = {}) {
     const definition = OPTIONAL_ADMIN_SCRIPTS[name];
@@ -129,6 +130,8 @@
     return false;
   }
   let activeHtml5QrCode = null;
+  let activeAttendanceCamera = null;
+  let attendanceCameraOperationSequence = 0;
   let attendanceScanInProgress = false;
   let attendanceCameraDisarmed = true;
   let adminModalContext = null;
@@ -636,6 +639,9 @@
 
   function mapAdminWorkspace(workspace = {}) {
     const membersById = new Map((workspace.members || []).map((member) => [String(member.id), member]));
+    const membersByProfileId = new Map((workspace.members || [])
+      .filter((member) => member.profile_id)
+      .map((member) => [String(member.profile_id), member]));
     const membershipsByMember = new Map((workspace.gym_memberships || []).map((membership) => [String(membership.member_id), membership]));
     const accountUsers = (workspace.user_profiles || []).map((profile) => ({
       id_user: profile.id,
@@ -650,7 +656,8 @@
       status_akun: profile.account_status,
       created_at: profile.created_at,
       ...(profile.role === 'member' ? {
-        memberNumber: membersById.get(String(profile.id))?.member_number,
+        memberNumber: membersByProfileId.get(String(profile.id))?.member_number,
+        profileImagePath: membersByProfileId.get(String(profile.id))?.profile_image_path || null,
         joinDate: membershipsByMember.get(String(profile.id))?.start_date || String(profile.created_at || '').slice(0, 10),
         expirationDate: membershipsByMember.get(String(profile.id))?.expiration_date || '',
       } : {}),
@@ -671,6 +678,7 @@
         status_akun: member.status,
         created_at: member.created_at,
         memberNumber: member.member_number,
+        profileImagePath: member.profile_image_path || null,
         joinDate: membershipsByMember.get(String(member.id))?.start_date || String(member.created_at || '').slice(0, 10),
         expirationDate: membershipsByMember.get(String(member.id))?.expiration_date || '',
         memberType: 'operational',
@@ -1801,7 +1809,7 @@
       <section class="admin-surface admin-scanner-stage"><div><h2>Scanner absensi</h2><p>QR valid akan memilih masuk atau pulang dari catatan hari ini. Status selain hadir tidak diubah.</p></div>
         <div class="admin-scanner-camera" id="admin-scanner-camera" aria-label="Pratinjau kamera scanner absensi">Pratinjau kamera belum dimulai.</div>
         <p data-scanner-empty>Belum ada hasil pemindaian.</p>
-        <div class="admin-scanner-identity" data-scanner-identity hidden><dl><dt>Nama</dt><dd data-scanner-name></dd><dt>Kategori</dt><dd data-scanner-category></dd><dt>ID</dt><dd data-scanner-record-id></dd><dt>Status hari ini</dt><dd data-scanner-status></dd></dl></div>
+        <div class="admin-scanner-identity" data-scanner-identity hidden><div class="admin-scanner-profile" data-scanner-photo hidden><img data-scanner-profile-image alt="" width="96" height="96" hidden><p data-scanner-photo-state role="status" aria-live="polite">Foto profil tidak tersedia.</p></div><dl><dt>Nama</dt><dd data-scanner-name></dd><dt>Kategori</dt><dd data-scanner-category></dd><dt>ID</dt><dd data-scanner-record-id></dd><dt>Status hari ini</dt><dd data-scanner-status></dd></dl></div>
         <p class="admin-scanner-feedback" data-scanner-feedback role="status" aria-live="polite">Belum ada QR yang dipindai.</p>
       </section>
       <section class="admin-surface admin-scanner-tools"><h2>Kontrol pemindaian</h2><div class="admin-scanner-controls">
@@ -1822,6 +1830,10 @@
 
   function resetAttendanceScan(container) {
     attendanceCameraDisarmed = true;
+    attendancePhotoRequestSequence += 1;
+    clearScannerProfilePhoto(container);
+    const photoPanel = container?.querySelector?.('[data-scanner-photo]');
+    if (photoPanel) photoPanel.hidden = true;
     const identityPanel = container?.querySelector?.('[data-scanner-identity]');
     const emptyState = container?.querySelector?.('[data-scanner-empty]');
     if (identityPanel) identityPanel.hidden = true;
@@ -1842,7 +1854,12 @@
     }
     if (decoded.category === 'member') {
       const record = currentAdminData.users.find((item) => item.role === 'member' && String(item.id_user) === recordId);
-      return record ? { category: 'member', recordId, name: record.nama_lengkap || 'Member' } : null;
+      return record ? {
+        category: 'member',
+        recordId,
+        name: record.nama_lengkap || 'Member',
+        profileImagePath: record.profileImagePath || null,
+      } : null;
     }
     return null;
   }
@@ -1858,18 +1875,76 @@
     return rows.find((row) => row.date === date && String(row[idField]) === identity.recordId) || null;
   }
 
+  function clearScannerProfilePhoto(container) {
+    const image = container?.querySelector?.('[data-scanner-profile-image]');
+    const state = container?.querySelector?.('[data-scanner-photo-state]');
+    if (image) {
+      if (typeof image.removeAttribute === 'function') image.removeAttribute('src');
+      else image.src = '';
+      image.alt = '';
+      image.hidden = true;
+    }
+    if (state) {
+      state.textContent = 'Foto profil tidak tersedia.';
+      state.hidden = false;
+    }
+  }
+
+  function loadScannerProfilePhoto(container, identity, requestSequence) {
+    const photoPanel = container?.querySelector?.('[data-scanner-photo]');
+    const image = container?.querySelector?.('[data-scanner-profile-image]');
+    const state = container?.querySelector?.('[data-scanner-photo-state]');
+    if (identity.category !== 'member') {
+      if (photoPanel) photoPanel.hidden = true;
+      return;
+    }
+
+    if (photoPanel) photoPanel.hidden = false;
+    if (!identity.profileImagePath) return;
+    if (state) state.textContent = 'Memuat foto profil...';
+
+    void (async () => {
+      try {
+        const photo = unwrapAdminResult(await adminDataAccess().createMemberProfileImageUrl(identity.profileImagePath));
+        if (requestSequence !== attendancePhotoRequestSequence) return;
+        if (typeof photo?.url !== 'string' || !photo.url) {
+          clearScannerProfilePhoto(container);
+          return;
+        }
+        if (!image) return;
+        image.onerror = () => {
+          if (requestSequence !== attendancePhotoRequestSequence) return;
+          image.onerror = null;
+          clearScannerProfilePhoto(container);
+        };
+        image.src = photo.url;
+        image.alt = `Foto profil ${identity.name}`;
+        image.hidden = false;
+        if (state) state.hidden = true;
+      } catch {
+        if (requestSequence !== attendancePhotoRequestSequence) return;
+        clearScannerProfilePhoto(container);
+      }
+    })();
+  }
+
   function displayAttendanceScan(container, payload) {
     const decoded = decodeAttendancePayload(payload);
     const identityPanel = container?.querySelector?.('[data-scanner-identity]');
     const emptyState = container?.querySelector?.('[data-scanner-empty]');
+    const requestSequence = ++attendancePhotoRequestSequence;
+    clearScannerProfilePhoto(container);
     const clearIdentity = (message) => {
       if (identityPanel) identityPanel.hidden = true;
       if (emptyState) { emptyState.hidden = false; emptyState.textContent = message; }
+      const photoPanel = container?.querySelector?.('[data-scanner-photo]');
+      if (photoPanel) photoPanel.hidden = true;
       setScannerFeedback(container, message, true);
     };
     if (!decoded) { clearIdentity('QR tidak valid. Periksa kategori dan ID pada kode tersebut.'); return null; }
     const identity = findAdminAttendanceIdentity(decoded);
     if (!identity) { clearIdentity('Format QR dikenali, tetapi identitas dengan kategori dan ID tersebut tidak ditemukan.'); return null; }
+    loadScannerProfilePhoto(container, identity, requestSequence);
     identityPanel.hidden = false;
     emptyState.hidden = true;
     container.querySelector('[data-scanner-name]').textContent = identity.name;
@@ -1952,8 +2027,26 @@
       : 'Kamera tidak dapat dibuka. Pastikan kamera tersedia dan izinnya diaktifkan.';
   }
 
-  async function stopActiveAttendanceCamera(container) {
+  async function stopActiveAttendanceCamera(container, options = {}) {
+    container = container || activeAttendanceCamera?.container;
+    if (options.incrementOperation !== false) attendanceCameraOperationSequence += 1;
     attendanceCameraDisarmed = true;
+    const camera = activeAttendanceCamera;
+    activeAttendanceCamera = null;
+    if (camera?.animationFrame && typeof root.cancelAnimationFrame === 'function') {
+      root.cancelAnimationFrame(camera.animationFrame);
+    }
+    camera?.stream?.getTracks?.().forEach((track) => track.stop?.());
+    if (camera?.video) {
+      try { camera.video.pause?.(); } catch {}
+      camera.video.srcObject = null;
+    }
+    if (camera?.preview) {
+      try {
+        camera.preview.replaceChildren?.();
+        camera.preview.textContent = 'Pratinjau kamera belum dimulai.';
+      } catch {}
+    }
     const scanner = activeHtml5QrCode;
     activeHtml5QrCode = null;
     if (scanner) {
@@ -1968,13 +2061,14 @@
   }
 
   async function enumerateAttendanceCameras(container) {
-    if (typeof root.Html5Qrcode !== 'function') {
-      try { await loadOptionalScript('scanner'); } catch { setScannerFeedback(container, html5QrCodeError(), true); return; }
-    }
-    if (typeof root.Html5Qrcode.getCameras !== 'function') { setScannerFeedback(container, html5QrCodeError(), true); return; }
     setScannerFeedback(container, 'Memuat daftar kamera...');
     try {
-      const cameras = await root.Html5Qrcode.getCameras();
+      if (!root.navigator?.mediaDevices?.enumerateDevices) {
+        setScannerFeedback(container, 'Enumerasi kamera tidak tersedia pada browser ini.', true);
+        return;
+      }
+      const devices = await root.navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter((device) => device.kind === 'videoinput');
       const select = container.querySelector('[data-scanner-camera-select]');
       select.replaceChildren();
       const ownerDocument = container.ownerDocument || root.document;
@@ -1986,7 +2080,7 @@
         : indexedCameras;
       orderedCameras.forEach(({ camera, index }) => {
         const option = ownerDocument.createElement('option');
-        option.value = camera.id;
+        option.value = camera.deviceId || camera.id;
         option.textContent = camera.label || `Kamera ${index + 1}`;
         select.appendChild(option);
       });
@@ -1998,26 +2092,85 @@
 
   async function startAttendanceCamera(container, onScan) {
     resetAttendanceScan(container);
-    if (typeof root.Html5Qrcode !== 'function') {
-      try { await loadOptionalScript('scanner'); } catch { setScannerFeedback(container, html5QrCodeError(), true); return; }
+    if (typeof root.jsQR !== 'function') {
+      setScannerFeedback(container, 'Pustaka jsQR tidak tersedia. Periksa koneksi internet lalu coba lagi.', true);
+      return;
     }
     const cameraId = container.querySelector('[data-scanner-camera-select]')?.value;
     if (!cameraId) { setScannerFeedback(container, 'Muat daftar kamera dan pilih perangkat terlebih dahulu.', true); return; }
-    await stopActiveAttendanceCamera();
+    const operationId = ++attendanceCameraOperationSequence;
+    await stopActiveAttendanceCamera(container, { incrementOperation: false });
     setScannerFeedback(container, 'Mengaktifkan kamera...');
     try {
-      const scanner = new root.Html5Qrcode('admin-scanner-camera');
-      activeHtml5QrCode = scanner;
+      if (!root.navigator?.mediaDevices?.getUserMedia) throw new Error('MediaDevices tidak tersedia.');
+      const stream = await root.navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: cameraId } },
+        audio: false,
+      });
+      if (operationId !== attendanceCameraOperationSequence) {
+        stream.getTracks?.().forEach((track) => track.stop?.());
+        return;
+      }
+      activeAttendanceCamera = { container, stream };
+      const ownerDocument = container.ownerDocument || root.document;
+      const video = ownerDocument?.createElement?.('video') || root.document?.createElement?.('video');
+      if (!video) throw new Error('Elemen video tidak tersedia.');
+      video.setAttribute?.('playsinline', '');
+      video.setAttribute?.('muted', '');
+      video.autoplay = true;
+      video.muted = true;
+      video.srcObject = stream;
+      const preview = container.querySelector('#admin-scanner-camera');
+      if (preview?.replaceChildren) preview.replaceChildren();
+      preview?.appendChild?.(video);
+      await video.play?.();
+      if (operationId !== attendanceCameraOperationSequence) {
+        stream.getTracks?.().forEach((track) => track.stop?.());
+        video.srcObject = null;
+        return;
+      }
+      const canvas = ownerDocument?.createElement?.('canvas') || root.document?.createElement?.('canvas');
+      const context = canvas?.getContext?.('2d', { willReadFrequently: true });
+      if (!canvas || !context) throw new Error('Canvas kamera tidak tersedia.');
+      const camera = { container, stream, video, canvas, context, preview, animationFrame: null, isScanning: true };
+      activeAttendanceCamera = camera;
       attendanceCameraDisarmed = false;
-      await scanner.start(cameraId, { fps: 10, qrbox: { width: 220, height: 180 } }, (text) => {
-        void onScan(container, text, { fromCamera: true });
-      }, () => {});
+      const readFrame = () => {
+        if (attendanceCameraDisarmed || activeAttendanceCamera !== camera || !camera.isScanning) return;
+        const readyState = video.readyState;
+        const enoughData = video.HAVE_ENOUGH_DATA ?? 4;
+        if (readyState === enoughData) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          if (canvas.width && canvas.height) {
+            try {
+              context.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+              const code = root.jsQR(imageData.data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' });
+              if (code && code.data) {
+                camera.isScanning = false;
+                void onScan(container, code.data, { fromCamera: true });
+                return;
+              }
+            } catch {
+              camera.isScanning = false;
+              attendanceCameraDisarmed = true;
+              void stopActiveAttendanceCamera(container);
+              setScannerFeedback(container, 'Pemrosesan kamera gagal. Kamera dihentikan. Mulai ulang kamera untuk mencoba lagi.', true);
+              return;
+            }
+          }
+        }
+        camera.animationFrame = root.requestAnimationFrame?.(readFrame) || null;
+      };
+      camera.animationFrame = root.requestAnimationFrame?.(readFrame) || null;
       container.querySelector('[data-action="scanner-start"]').disabled = true;
       container.querySelector('[data-action="scanner-stop"]').disabled = false;
       setScannerFeedback(container, 'Kamera aktif. Satu hasil QR valid akan dicatat otomatis.');
     } catch (error) {
+      if (operationId !== attendanceCameraOperationSequence) return;
       attendanceCameraDisarmed = true;
-      await stopActiveAttendanceCamera();
+      await stopActiveAttendanceCamera(container);
       setScannerFeedback(container, cameraPermissionError(error), true);
     }
   }
@@ -2083,6 +2236,86 @@
     return Object.fromEntries(Array.from(form.elements || [])
       .filter((element) => element.name)
       .map((element) => [element.name, element.value]));
+  }
+
+  async function decodeMemberProfileImage(file) {
+    if (typeof root.createImageBitmap === 'function') {
+      try {
+        const bitmap = await root.createImageBitmap(file);
+        if (bitmap?.width && bitmap?.height) {
+          return {
+            image: bitmap,
+            width: bitmap.width,
+            height: bitmap.height,
+            release: () => bitmap.close?.(),
+          };
+        }
+        bitmap?.close?.();
+      } catch {}
+    }
+
+    if (typeof root.Image !== 'function' || typeof root.URL?.createObjectURL !== 'function') {
+      throw new Error('Foto profil tidak dapat dibaca sebagai gambar. Pilih gambar lain.');
+    }
+    const url = root.URL.createObjectURL(file);
+    const image = new root.Image();
+    try {
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = reject;
+        image.src = url;
+      });
+    } catch {
+      root.URL.revokeObjectURL(url);
+      throw new Error('Foto profil tidak dapat dibaca sebagai gambar. Pilih gambar lain.');
+    }
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!width || !height) {
+      root.URL.revokeObjectURL(url);
+      throw new Error('Foto profil tidak dapat dibaca sebagai gambar. Pilih gambar lain.');
+    }
+    return { image, width, height, release: () => root.URL.revokeObjectURL(url) };
+  }
+
+  async function convertMemberProfileImage(file) {
+    if (!file || typeof file.type !== 'string' || !file.type.startsWith('image/')) {
+      throw new Error('Pilih file gambar yang didukung untuk foto profil.');
+    }
+    const decoded = await decodeMemberProfileImage(file);
+    const { image, width, height, release } = decoded;
+    try {
+      const canvas = typeof root.OffscreenCanvas === 'function'
+        ? new root.OffscreenCanvas(width, height)
+        : root.document?.createElement?.('canvas');
+      if (!canvas) throw new Error('WebP tidak tersedia di browser ini. Lanjutkan tanpa foto profil.');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext?.('2d');
+      if (!context) throw new Error('WebP tidak tersedia di browser ini. Lanjutkan tanpa foto profil.');
+      try {
+        context.drawImage(image, 0, 0, width, height);
+      } catch {
+        throw new Error('Foto profil tidak dapat diproses. Pilih gambar lain.');
+      }
+
+      let blob;
+      try {
+        if (typeof canvas.convertToBlob === 'function') {
+          blob = await canvas.convertToBlob({ type: 'image/webp' });
+        } else if (typeof canvas.toBlob === 'function') {
+          blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp'));
+        }
+      } catch {
+        throw new Error('WebP tidak tersedia di browser ini. Lanjutkan tanpa foto profil.');
+      }
+      if (blob?.type !== 'image/webp') {
+        throw new Error('WebP tidak tersedia di browser ini. Lanjutkan tanpa foto profil.');
+      }
+      return blob;
+    } finally {
+      release();
+    }
   }
 
   function setNotice(container, message) {
@@ -2316,10 +2549,36 @@
       createMemberForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (!canAccessAdminModule(normalizeAdminRole(session?.role), 'members')) return;
-        const data = valuesFromForm(createMemberForm);
+        if (pendingAdminSubmissions.has(createMemberForm)) return;
+        pendingAdminSubmissions.add(createMemberForm);
         const message = (options.document || root.document).querySelector('#create-member-message');
+        createMemberForm.setAttribute?.('aria-busy', 'true');
         try {
+          const data = valuesFromForm(createMemberForm);
+          const profileImageFile = createMemberForm.querySelector?.('[name="profile_image"]')?.files?.[0] || null;
+          delete data.profile_image;
+          if (message) {
+            message.className = 'form-message';
+            message.textContent = profileImageFile ? 'Mengubah foto profil dan menyimpan member...' : 'Menyimpan member...';
+          }
+          const profileImage = profileImageFile ? await convertMemberProfileImage(profileImageFile) : null;
           const createdMember = unwrapAdminResult(await adminDataAccess().createAdminMember(data));
+          let profileImageError = null;
+          if (profileImage) {
+            try {
+              const memberId = String(createdMember?.id || '');
+              if (!memberId) throw new Error('ID member tidak tersedia untuk menyimpan foto profil.');
+              const uploadedImage = unwrapAdminResult(
+                await adminDataAccess().uploadMemberProfileImage(memberId, profileImage),
+              );
+              if (!uploadedImage?.path) throw new Error('Path foto profil tidak diterima setelah unggah.');
+              unwrapAdminResult(
+                await adminDataAccess().updateAdminMemberProfileImage(memberId, uploadedImage.path),
+              );
+            } catch (error) {
+              profileImageError = error;
+            }
+          }
           await renderActive('members');
           let qrRecord = null;
           let qrError = null;
@@ -2337,10 +2596,14 @@
           const notice = (options.document || root.document).querySelector('#admin-global-notice');
           if (notice) {
             notice.hidden = false;
-            notice.className = qrError ? 'admin-notice admin-notice--error' : 'admin-notice alert alert-success';
-            notice.textContent = qrError
-              ? `Member berhasil didaftarkan, tetapi QR otomatis gagal dibuat: ${qrError.message}`
-              : 'Member berhasil didaftarkan.';
+            notice.className = qrError || profileImageError
+              ? 'admin-notice admin-notice--error'
+              : 'admin-notice alert alert-success';
+            notice.textContent = profileImageError
+              ? `Member berhasil didaftarkan, tetapi foto profil tidak tersimpan: ${profileImageError.message}${qrError ? ` QR otomatis gagal dibuat: ${qrError.message}` : ''}`
+              : qrError
+                ? `Member berhasil didaftarkan, tetapi QR otomatis gagal dibuat: ${qrError.message}`
+                : 'Member berhasil didaftarkan.';
           }
           if (qrRecord) {
             try {
@@ -2350,12 +2613,17 @@
             } catch (error) {
               if (notice) {
                 notice.className = 'admin-notice admin-notice--error';
-                notice.textContent = `Member berhasil didaftarkan, tetapi QR tidak dapat ditampilkan: ${error.message}`;
+                notice.textContent = profileImageError
+                  ? `Member berhasil didaftarkan, tetapi foto profil tidak tersimpan: ${profileImageError.message} QR tidak dapat ditampilkan: ${error.message}`
+                  : `Member berhasil didaftarkan, tetapi QR tidak dapat ditampilkan: ${error.message}`;
               }
             }
           }
         } catch (error) {
           if (message) { message.className = 'form-message alert alert-danger'; message.textContent = error.message; }
+        } finally {
+          pendingAdminSubmissions.delete(createMemberForm);
+          createMemberForm.removeAttribute?.('aria-busy');
         }
       });
     }
@@ -4049,6 +4317,7 @@
     loginAdmin,
     initAdminLogin,
     isValidAdminModule,
+    convertMemberProfileImage,
     switchAdminModule,
     initAdminShell,
     renderAdminModule,
@@ -4056,12 +4325,16 @@
     refreshEmployeeQr,
     buildReceipt,
     deleteRejectedProductProof,
+    mapAdminWorkspace,
     printReceipt,
     ADMIN_MODULES,
     normalizeAdminRole,
     getAdminModules,
     canAccessAdminModule,
     getDashboardCounts,
+    enumerateAttendanceCameras,
+    startAttendanceCamera,
+    stopActiveAttendanceCamera,
     saveEmployeeAttendance,
     saveMemberAttendance,
     decodeAttendancePayload,

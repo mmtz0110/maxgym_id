@@ -193,7 +193,7 @@ test('admin workspace reads each admin table from Supabase without a local-data 
   const tables = [];
   const expectedColumns = {
     user_profiles: 'id, full_name, birth_place, birth_date, gender, phone, email, address, role, account_status, created_at',
-    members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, created_at',
+    members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, profile_image_path, created_at',
     gym_memberships: 'id, member_id, start_date, expiration_date, duration_months, membership_kind, status',
     employees: 'id, nip, full_name, gender, job_title, phone, status, created_at',
     staff_accounts: 'id, profile_id, full_name, email, staff_type, status, employee_id',
@@ -236,6 +236,179 @@ test('admin workspace reads each admin table from Supabase without a local-data 
   assert.deepEqual(result.data.service_transactions, []);
   assert.deepEqual(result.data.sales, []);
   assert.deepEqual(tables.map(({ table, columns }) => [table, columns]), Object.entries(expectedColumns));
+});
+
+test('member profile image data access uploads, signs, persists, and removes WebP files', async () => {
+  const memberId = '00000000-0000-0000-0000-000000000030';
+  const path = `${memberId}/profile.webp`;
+  const calls = [];
+  const client = {
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'current-access-token' } }, error: null }),
+    },
+    storage: {
+      from(bucket) {
+        return {
+          upload(objectPath, blob, options) {
+            calls.push({ type: 'upload', bucket, path: objectPath, blob, options });
+            return Promise.resolve({ data: { path: objectPath }, error: null });
+          },
+          createSignedUrl(objectPath, expiresIn) {
+            calls.push({ type: 'signed-url', bucket, path: objectPath, expiresIn });
+            return Promise.resolve({ data: { signedUrl: 'https://storage.example.test/signed.webp' }, error: null });
+          },
+          remove(paths) {
+            calls.push({ type: 'remove', bucket, paths });
+            return Promise.resolve({ data: [{ name: paths[0] }], error: null });
+          },
+        };
+      },
+    },
+  };
+  const requests = [];
+  const data = createDataAccess(() => client, undefined, () => async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, status: 200, json: async () => ({ data: { id: memberId } }) };
+  });
+  const webpBlob = { type: 'image/webp', size: 1024 };
+
+  assert.deepEqual(await data.uploadMemberProfileImage(memberId, webpBlob), {
+    data: { path },
+    error: null,
+  });
+  assert.deepEqual(calls[0], {
+    type: 'upload',
+    bucket: 'profile_images',
+    path,
+    blob: webpBlob,
+    options: { contentType: 'image/webp', upsert: false },
+  });
+
+  assert.deepEqual(await data.createMemberProfileImageUrl(path), {
+    data: { url: 'https://storage.example.test/signed.webp' },
+    error: null,
+  });
+  assert.deepEqual(calls[1], {
+    type: 'signed-url',
+    bucket: 'profile_images',
+    path,
+    expiresIn: 300,
+  });
+
+  assert.deepEqual(await data.updateAdminMemberProfileImage(memberId, path), {
+    data: { id: memberId },
+    error: null,
+  });
+  assert.equal(requests[0].url, '/api/manage-member');
+  assert.deepEqual(JSON.parse(requests[0].options.body), {
+    action: 'set_profile_image',
+    member_id: memberId,
+    profile_image_path: path,
+  });
+
+  assert.deepEqual(await data.removeMemberProfileImage(path), {
+    data: [{ name: path }],
+    error: null,
+  });
+  assert.deepEqual(calls[2], {
+    type: 'remove',
+    bucket: 'profile_images',
+    paths: [path],
+  });
+});
+
+test('member profile image upload is removed when staff path persistence fails', async () => {
+  const memberId = '00000000-0000-0000-0000-000000000030';
+  const path = `${memberId}/profile.webp`;
+  const removals = [];
+  const client = {
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'current-access-token' } }, error: null }),
+    },
+    storage: {
+      from(bucket) {
+        return {
+          upload(objectPath, blob, options) {
+            return Promise.resolve({ data: { path: objectPath }, error: null });
+          },
+          remove(paths) {
+            removals.push({ bucket, paths });
+            return Promise.resolve({ data: null, error: null });
+          },
+        };
+      },
+    },
+  };
+  const data = createDataAccess(() => client, undefined, () => async () => ({
+    ok: false,
+    status: 500,
+    json: async () => ({ error: 'Path foto gagal disimpan.' }),
+  }));
+
+  assert.deepEqual(await data.uploadMemberProfileImage(memberId, { type: 'image/webp' }), {
+    data: { path },
+    error: null,
+  });
+  const result = await data.updateAdminMemberProfileImage(memberId, path);
+
+  assert.equal(result.data, null);
+  assert.equal(result.error.message, 'Path foto gagal disimpan.');
+  assert.deepEqual(removals, [{ bucket: 'profile_images', paths: [path] }]);
+});
+
+test('member profile image upload is removed when the persistence fetch throws', async () => {
+  const memberId = '00000000-0000-0000-0000-000000000031';
+  const path = `${memberId}/profile.webp`;
+  const removals = [];
+  const client = {
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'current-access-token' } }, error: null }),
+    },
+    storage: {
+      from(bucket) {
+        return {
+          remove(paths) {
+            removals.push({ bucket, paths });
+            return Promise.resolve({ data: null, error: new Error('Gagal menghapus objek.') });
+          },
+        };
+      },
+    },
+  };
+  const data = createDataAccess(() => client, undefined, () => async () => {
+    throw new Error('Koneksi API terputus.');
+  });
+
+  const result = await data.updateAdminMemberProfileImage(memberId, path);
+
+  assert.equal(result.data, null);
+  assert.equal(
+    result.error.message,
+    'Koneksi API terputus. Objek foto sementara gagal dihapus: Gagal menghapus objek.',
+  );
+  assert.deepEqual(removals, [{ bucket: 'profile_images', paths: [path] }]);
+});
+
+test('member profile image methods surface Storage failures', async () => {
+  const memberId = '00000000-0000-0000-0000-000000000030';
+  const path = `${memberId}/profile.webp`;
+  const storageError = new Error('Storage unavailable.');
+  const client = {
+    storage: {
+      from() {
+        return {
+          upload: async () => ({ data: null, error: storageError }),
+          createSignedUrl: async () => ({ data: null, error: storageError }),
+          remove: async () => ({ data: null, error: storageError }),
+        };
+      },
+    },
+  };
+  const data = createDataAccess(() => client);
+
+  assert.equal((await data.uploadMemberProfileImage(memberId, { type: 'image/webp' })).error, storageError);
+  assert.equal((await data.createMemberProfileImageUrl(path)).error, storageError);
+  assert.equal((await data.removeMemberProfileImage(path)).error, storageError);
 });
 
 test('admin CRUD uses authenticated Supabase table operations and rejects unknown tables', async () => {
