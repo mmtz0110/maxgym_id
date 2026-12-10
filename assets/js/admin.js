@@ -3372,6 +3372,7 @@
       !linkedServiceTransactionIds.has(record.id_transaksi || record.id));
     const transactions = [
       ...standaloneServiceTransactions.map((record) => ({
+        sourceType: 'service-transaction',
         code: record.kode_transaksi || record.id_transaksi || record.id,
         kind: record.jenis_transaksi === 'pt' ? 'Personal trainer' : record.jenis_transaksi === 'gym_baru' ? 'Gym baru' : 'Layanan gym',
         customer: users.find((user) => user.id_user === record.id_user)?.nama_lengkap || 'Member',
@@ -3380,27 +3381,32 @@
           ? record.reviewedAt
           : record.tgl_transaksi || record.created_at,
         total: Number(record.total_bayar ?? record.total ?? 0),
+        method: record.metode_bayar || record.paymentMethod || record.payment_method,
         status: record.status,
         items: [{ name: record.jenis_transaksi === 'pt' ? 'Personal trainer' : record.jenis_transaksi === 'gym_baru' ? 'Gym baru' : 'Layanan gym', quantity: 1, subtotal: Number(record.total_bayar ?? record.total ?? 0) }],
       })),
       ...serviceSales.map((record) => ({
+        sourceType: 'service-sale',
         code: record.code || record.id,
         kind: `Penjualan layanan · ${cashierPaymentLabel(record.method)}`,
         customer: record.customer || users.find((user) => user.id_user === record.memberId)?.nama_lengkap || 'Member',
         date: record.date,
         incomeDate: record.date,
         total: Number(record.total || 0),
+        method: record.method,
         status: record.status || 'Selesai',
         cashierId: record.cashierId,
         items: record.items || [],
       })),
       ...sales.map((record) => ({
+        sourceType: 'sale',
         code: record.code || record.id,
         kind: `Penjualan produk · ${cashierPaymentLabel(record.method)}`,
         customer: record.customer || users.find((user) => user.id_user === (record.id_user || record.member_id))?.nama_lengkap || 'Pembeli umum',
         date: record.date,
         incomeDate: record.cashierId ? record.date : record.reviewedAt || record.date,
         total: Number(record.total || 0),
+        method: record.method,
         status: record.status || 'Selesai',
         cashierId: record.cashierId,
         items: record.items || [],
@@ -3499,6 +3505,13 @@
       : String(filters.date || '').trim() || 'Semua tanggal';
     let finance;
     if (type === 'keuangan') {
+      const performanceRecords = transactions.filter((record) =>
+        (record.status === 'disetujui' || record.status === 'Selesai')
+        && reportDateMatches({ date: record.incomeDate }, selectedPeriod));
+      const uniquePerformanceRecords = [...new Map(performanceRecords.map((record, index) => [
+        `${record.sourceType}:${record.code || index}`,
+        record,
+      ])).values()];
       const incomeTotals = new Map();
       approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, selectedPeriod))
         .forEach((record) => {
@@ -3534,8 +3547,48 @@
         payroll: financePayroll.reduce((total, row) => total + row.net, 0),
       };
       totals.netProfit = totals.income - totals.expenses - totals.payroll;
+      const paymentLabels = new Map([
+        ['tunai', 'Tunai'],
+        ['kartu', 'Kartu'],
+        ['transfer', 'Transfer'],
+        ['qris', 'QRIS'],
+        ['gesek_tunai', 'Gesek Tunai'],
+      ]);
+      const paymentTotals = new Map([...paymentLabels.values()].map((label) => [
+        label,
+        { method: label, count: 0, amount: 0 },
+      ]));
+      uniquePerformanceRecords.forEach((record) => {
+        const methodKey = String(record.method || '').trim().toLowerCase();
+        const label = paymentLabels.get(methodKey) || (methodKey ? 'Lainnya' : 'Tidak tercatat');
+        const summary = paymentTotals.get(label) || { method: label, count: 0, amount: 0 };
+        summary.count += 1;
+        summary.amount += Number(record.total || 0);
+        paymentTotals.set(label, summary);
+      });
+      const expenseCount = financeExpenses.length;
+      const performance = {
+        transactionCount: uniquePerformanceRecords.length,
+        averageTransaction: uniquePerformanceRecords.length
+          ? totals.income / uniquePerformanceRecords.length : 0,
+        paymentMethods: [...paymentTotals.values()],
+        expenseCount,
+        averageExpense: expenseCount ? totals.expenses / expenseCount : 0,
+      };
+      const periodWord = {
+        daily: 'HARIAN',
+        weekly: 'MINGGUAN',
+        monthly: 'BULANAN',
+      }[selectedPeriod.type];
       const csvColumns = ['Bagian', 'Tanggal', 'ID', 'Keterangan', 'Kategori', 'Jumlah (Rp)'];
       const csvRows = [
+        ['Kinerja Keuangan', '', '', 'Jumlah Transaksi', '', String(performance.transactionCount)],
+        ['Kinerja Keuangan', '', '', 'Rata-rata Transaksi', '', formatMoney(performance.averageTransaction)],
+        ...performance.paymentMethods.map((row) => [
+          'Metode Pembayaran', '', '', row.method, `${row.count} transaksi`, formatMoney(row.amount),
+        ]),
+        ['Kinerja Keuangan', '', '', 'Jumlah Item Pengeluaran', '', String(performance.expenseCount)],
+        ['Kinerja Keuangan', '', '', 'Rata-rata Pengeluaran', '', formatMoney(performance.averageExpense)],
         ...income.map((row) => ['Pemasukan', '', '', row.label, '', formatMoney(row.amount)]),
         ['Pemasukan', '', '', 'PPN / Pajak / Diskon', '', formatMoney(taxDiscountAmount)],
         ['Pemasukan', '', '', 'Total Pemasukan', '', formatMoney(totals.income)],
@@ -3551,6 +3604,7 @@
       finance = {
         gymName: data.settings?.gymName || '3D Gym',
         address: data.settings?.address || 'Sukabumi',
+        statementHeading: `LAPORAN KEUANGAN ${periodWord}`,
         printedAt: formatFinancePrintTime(filters.printedAt || new Date().toISOString()),
         printedBy: filters.printedBy || 'Admin',
         income,
@@ -3558,6 +3612,7 @@
         expenses: financeExpenses,
         payroll: financePayroll,
         totals,
+        performance,
         csvColumns,
         csvRows,
       };
@@ -3732,7 +3787,8 @@
       ['Total Pengeluaran', formatAmount(finance.totals.expenses)],
       ['Total Gaji', formatAmount(finance.totals.payroll)],
     ];
-    return `<article class="admin-finance-statement"><header class="admin-finance-statement__header"><h1>${escapeHTML(finance.gymName)}</h1><p>${escapeHTML(finance.address)}</p><h2>LAPORAN KEUANGAN</h2><p>Periode: ${escapeHTML(report.periodLabel)} • Dicetak ${escapeHTML(finance.printedAt)} oleh ${escapeHTML(finance.printedBy)}</p></header><section><h3>Pemasukan (Penjualan Lunas)</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], incomeRows, 'Tidak ada data', [['PPN / Pajak / Diskon', formatAmount(finance.taxDiscountAmount)], ['Total Pemasukan', formatAmount(finance.totals.income)]])}</section><section><h3>Pengeluaran Operasional</h3>${statementTable(['Tanggal', 'ID', 'Deskripsi', 'Kategori', 'Jumlah (Rp)'], expenseRows, 'Tidak ada data', [['Total', '', '', '', formatAmount(finance.totals.expenses)]])}</section><section><h3>Gaji Pegawai</h3>${statementTable(['Bulan', 'Nama', 'Jabatan', 'Total Bersih (Rp)'], payrollRows, 'Tidak ada data', [['Total', '', '', formatAmount(finance.totals.payroll)]])}</section><section class="admin-finance-statement__summary"><h3>Ringkasan</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], summaryRows, '', [['LABA BERSIH', formatAmount(finance.totals.netProfit)]])}</section></article>`;
+    const performanceMarkup = `<section class="admin-finance-performance"><h3>Ringkasan Kinerja Keuangan</h3>${statementTable(['Total Pendapatan (Rp)', 'Jumlah Transaksi', 'Rata-rata Transaksi (Rp)'], [[formatAmount(finance.totals.income), String(finance.performance.transactionCount), formatAmount(finance.performance.averageTransaction)]], '')}<h4>Metode Pembayaran</h4>${statementTable(['Metode Pembayaran', 'Jumlah Transaksi', 'Total Nominal (Rp)'], finance.performance.paymentMethods.map((row) => [row.method, String(row.count), formatAmount(row.amount)]), 'Tidak ada data')}${statementTable(['Total Pengeluaran (Rp)', 'Jumlah Item Pengeluaran', 'Rata-rata Pengeluaran (Rp)'], [[formatAmount(finance.totals.expenses), String(finance.performance.expenseCount), formatAmount(finance.performance.averageExpense)]], '')}</section>`;
+    return `<article class="admin-finance-statement"><header class="admin-finance-statement__header"><h1>${escapeHTML(finance.gymName)}</h1><p>${escapeHTML(finance.address)}</p><h2>${escapeHTML(finance.statementHeading)}</h2><p>Periode: ${escapeHTML(report.periodLabel)} • Dicetak ${escapeHTML(finance.printedAt)} oleh ${escapeHTML(finance.printedBy)}</p></header><section><h3>Pemasukan (Penjualan Lunas)</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], incomeRows, 'Tidak ada data', [['PPN / Pajak / Diskon', formatAmount(finance.taxDiscountAmount)], ['Total Pemasukan', formatAmount(finance.totals.income)]])}</section><section><h3>Pengeluaran Operasional</h3>${statementTable(['Tanggal', 'ID', 'Deskripsi', 'Kategori', 'Jumlah (Rp)'], expenseRows, 'Tidak ada data', [['Total', '', '', '', formatAmount(finance.totals.expenses)]])}</section>${performanceMarkup}<section><h3>Gaji Pegawai</h3>${statementTable(['Bulan', 'Nama', 'Jabatan', 'Total Bersih (Rp)'], payrollRows, 'Tidak ada data', [['Total', '', '', formatAmount(finance.totals.payroll)]])}</section><section class="admin-finance-statement__summary"><h3>Ringkasan</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], summaryRows, '', [['LABA BERSIH', formatAmount(finance.totals.netProfit)]])}</section></article>`;
   }
 
   function reportTable(report) {
