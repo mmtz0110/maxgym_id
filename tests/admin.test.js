@@ -2826,7 +2826,7 @@ test('generated report preview numbers every row from one', async () => {
     },
   };
   const harness = createAdminHarness(createStorage(), {
-    workspace: { employees: [{ id: 'EMP-1', nip: '198701', full_name: 'Sari', job_title: 'Pelatih' }] },
+    workspace: { employees: [{ id: 'EMP-1', nip: '198701', full_name: 'Sari', job_title: 'Pelatih', created_at: '2026-12-10' }] },
   });
   await harness.ready;
   await harness.listeners.get('click')({ target });
@@ -2867,13 +2867,189 @@ test('report cards expose all ten report types', () => {
   reports.forEach(([type, label]) => {
     assert.match(html, new RegExp(`data-report-card="${type}"`));
     assert.ok(html.includes(label), label);
+    assert.match(html, new RegExp(`data-report-period-type="${type}"`));
+    assert.match(html, /<option value="daily">Harian<\/option>/);
+    assert.match(html, /<option value="weekly">Mingguan<\/option>/);
+    assert.match(html, /<option value="monthly">Bulanan<\/option>/);
     assert.match(html, new RegExp(`data-report-date="${type}"`));
+    const inputType = type === 'keuangan' ? 'month' : 'date';
+    assert.match(html, new RegExp(`<input[^>]*type="${inputType}"[^>]*data-report-date="${type}"`));
     assert.match(html, new RegExp(`data-action="report-pdf" data-report-type="${type}"`));
     assert.match(html, new RegExp(`data-action="report-doc" data-report-type="${type}"`));
     assert.match(html, new RegExp(`data-action="report-preview" data-report-type="${type}"`));
     assert.match(html, new RegExp(`data-action="report-csv" data-report-type="${type}"`));
     assert.equal(buildReport(type, { date: '2026-12-06' }, data).title, label);
   });
+  assert.match(html, /data-payout-date required/);
+});
+
+test('changing a report period switches only that card date input', async () => {
+  const { listeners, ready } = createAdminHarness(createStorage());
+  const input = {
+    _type: 'date',
+    _value: '2027-01-03',
+    get type() { return this._type; },
+    set type(value) {
+      this._type = value;
+      const pattern = value === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/;
+      if (!pattern.test(this._value)) this._value = '';
+    },
+    get value() { return this._value; },
+    set value(value) {
+      const pattern = this._type === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/;
+      this._value = pattern.test(value) ? value : '';
+    },
+  };
+  const card = {
+    querySelector(selector) {
+      return selector === '[data-report-date="transaksi"]' ? input : null;
+    },
+  };
+  const target = {
+    value: 'monthly',
+    dataset: { reportType: 'transaksi', value: 'monthly' },
+    matches(selector) { return selector === '[data-report-period-type]'; },
+    closest(selector) {
+      if (selector === '[data-report-period-type]') return this;
+      if (selector === '[data-report-card]') return card;
+      return null;
+    },
+  };
+
+  await ready;
+  assert.equal(typeof listeners.get('change'), 'function');
+  await listeners.get('change')({ target });
+
+  assert.equal(input.type, 'month');
+  assert.equal(input.value, '2027-01');
+  target.value = 'weekly';
+  await listeners.get('change')({ target });
+  assert.equal(input.type, 'date');
+  assert.equal(input.value, '2027-01-01');
+});
+
+test('report actions use the selected period from their own card', async () => {
+  const { listeners, ready } = createAdminHarness(createStorage());
+  const makeCard = (type, periodType, periodValue) => {
+    const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
+    return {
+      preview,
+      querySelector(selector) {
+        if (selector === `[data-report-period-type="${type}"]`) return { value: periodType };
+        if (selector === `[data-report-date="${type}"]`) return { value: periodValue };
+        if (selector === '[data-report-preview]') return preview;
+        return null;
+      },
+    };
+  };
+  const weeklyCard = makeCard('transaksi', 'weekly', '2027-01-03');
+  const monthlyCard = makeCard('data-member', 'monthly', '2026-12');
+  const makeTarget = (type, card) => ({
+    dataset: { action: 'report-preview', reportType: type },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-report-card]') return card;
+      return null;
+    },
+  });
+
+  await ready;
+  await listeners.get('click')({ target: makeTarget('transaksi', weeklyCard) });
+  await listeners.get('click')({ target: makeTarget('data-member', monthlyCard) });
+
+  assert.match(weeklyCard.preview['aria-label'], /28 Desember 2026 - 3 Januari 2027/);
+  assert.match(monthlyCard.preview['aria-label'], /Desember 2026/);
+});
+
+test('daily report periods compare business dates in Jakarta', () => {
+  const report = buildReport('absen-pegawai', {
+    periodType: 'daily',
+    date: '2026-12-31',
+  }, {
+    employees: [{ id: 'EMP-1', name: 'Sari' }],
+    employeeAttendance: [
+      { id: 'ATT-1', employeeId: 'EMP-1', date: '2026-12-30T18:00:00Z', status: 'Hadir' },
+      { id: 'ATT-2', employeeId: 'EMP-1', date: '2026-12-31T18:00:00Z', status: 'Hadir' },
+    ],
+  });
+
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.rows[0][1], '2026-12-30T18:00:00Z');
+  assert.equal(report.periodType, 'daily');
+});
+
+test('weekly report periods cover Monday through Sunday across a year boundary', () => {
+  const report = buildReport('pencairan-akhir', {
+    periodType: 'weekly',
+    date: '2027-01-03',
+  }, {
+    reportRows: [
+      { id: 'before', date: '2026-12-27', name: 'Sebelum', amount: 1 },
+      { id: 'start', date: '2026-12-28', name: 'Senin', amount: 2 },
+      { id: 'end', date: '2027-01-03', name: 'Minggu', amount: 3 },
+      { id: 'after', date: '2027-01-04', name: 'Sesudah', amount: 4 },
+    ],
+  });
+
+  assert.deepEqual(report.rows.map((row) => row[1]), ['Senin', 'Minggu']);
+  assert.equal(report.periodType, 'weekly');
+});
+
+test('monthly report periods include the selected calendar month', () => {
+  const report = buildReport('transaksi', {
+    periodType: 'monthly',
+    month: '2026-12',
+  }, {
+    sales: [
+      { id: 'dec', code: 'DEC', date: '2026-12-31', total: 10, status: 'Selesai', items: [{ name: 'December item', quantity: 1, subtotal: 10 }] },
+      { id: 'jan', code: 'JAN', date: '2027-01-01', total: 20, status: 'Selesai', items: [{ name: 'January item', quantity: 1, subtotal: 20 }] },
+    ],
+  });
+
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.rows[0][0], 'DEC');
+  assert.equal(report.periodType, 'monthly');
+});
+
+test('date-based payroll reports include only salaries paid in the selected range', () => {
+  const data = {
+    payroll: [
+      { employee: 'Pegawai A', period: '2026-11', base: 1000000, bonus: 0, status: 'Dibayar', paidAt: '2026-12-28T04:00:00Z' },
+      { employee: 'Pegawai B', period: '2026-12', base: 800000, bonus: 0, status: 'Belum dibayar', paidAt: null },
+      { employee: 'Pegawai C', period: '2026-12', base: 500000, bonus: 0, status: 'Dibayar', paidAt: '2027-01-04T04:00:00Z' },
+    ],
+  };
+  const weekly = buildReport('gaji', { periodType: 'weekly', date: '2027-01-03' }, data);
+  const daily = buildReport('gaji', { periodType: 'daily', date: '2026-12-28' }, data);
+
+  assert.deepEqual(weekly.rows.map((row) => row[0]), ['Pegawai A']);
+  assert.deepEqual(daily.rows.map((row) => row[0]), ['Pegawai A']);
+});
+
+test('employee and member snapshots filter by join date or creation date', () => {
+  const employeeReport = buildReport('data-pegawai', {
+    periodType: 'daily',
+    date: '2026-12-10',
+  }, {
+    employees: [
+      { id: 'EMP-1', name: 'Sari', createdAt: '2026-12-10T02:00:00Z' },
+      { id: 'EMP-2', name: 'Budi', created_at: '2026-12-11' },
+    ],
+  });
+  const memberReport = buildReport('data-member', {
+    periodType: 'daily',
+    date: '2026-12-10',
+  }, {
+    users: [
+      { id_user: 'MEM-1', role: 'member', nama_lengkap: 'Dina', joinDate: '2026-12-10' },
+      { id_user: 'MEM-2', role: 'member', nama_lengkap: 'Rudi', created_at: '2026-12-11' },
+    ],
+  });
+
+  assert.equal(employeeReport.rows.length, 1);
+  assert.equal(employeeReport.rows[0][1], 'Sari');
+  assert.equal(memberReport.rows.length, 1);
+  assert.equal(memberReport.rows[0][1], 'Dina');
 });
 
 test('transaction report creates one dated row per service or product item', () => {
@@ -2951,6 +3127,203 @@ test('finance report dates member income by approval, cashier income by sale, an
   assert.ok(report.rows.some((row) => row[2].includes('Pegawai A') && row[4].replace(/\s/g, '') === 'Rp1.100.000'));
   assert.ok(report.rows.some((row) => row[0] === '2026-12-08' && row[2] === 'Gym baru: Gym baru'));
   assert.ok(report.rows.every((row) => !row.join(' ').match(/Pending|Pegawai B/)));
+});
+
+test('finance statement groups paid income and separates expenses from paid payroll', () => {
+  const report = buildReport('keuangan', {
+    periodType: 'monthly',
+    month: '2026-12',
+    printedAt: '2026-12-10T05:44:00Z',
+    printedBy: '3dgym-management',
+  }, makeAdminData({
+    settings: { gymName: '3D Gym', address: 'Sukabumi' },
+    employees: [{ id: 'EMP-1', name: 'Ayu', title: 'Pelatih' }],
+    serviceTransactions: [{
+      id_transaksi: 'SERVICE-1', jenis_transaksi: 'gym_baru', total_bayar: 450000,
+      status: 'disetujui', tgl_transaksi: '2026-12-01', reviewedAt: '2026-12-02',
+    }],
+    sales: [
+      { id: 'SALE-1', code: 'SALE-1', date: '2026-12-03', total: 50000, status: 'Selesai', cashierId: 'CASHIER-1', items: [{ name: 'Shaker', quantity: 1, subtotal: 50000 }] },
+      { id: 'PENDING-1', date: '2026-12-03', total: 80000, status: 'menunggu', items: [{ name: 'Pending', quantity: 1, subtotal: 80000 }] },
+      { id: 'REJECTED-1', date: '2026-12-03', total: 90000, status: 'ditolak', items: [{ name: 'Rejected', quantity: 1, subtotal: 90000 }] },
+    ],
+    expenses: [{ id: 'EXP-1', date: '2026-12-04', category: 'Operasional', description: 'Listrik', amount: 10000 }],
+    payroll: [
+      { id: 'PAY-1', employeeId: 'EMP-1', employee: 'Ayu', period: '2026-12', base: 100000, bonus: 10000, status: 'Dibayar', paidAt: '2026-12-05T05:00:00Z' },
+      { id: 'PAY-2', employee: 'Budi', period: '2026-12', base: 80000, bonus: 0, status: 'Belum dibayar', paidAt: null },
+    ],
+  }));
+  const finance = report.finance;
+
+  assert.equal(report.periodLabel, 'Desember 2026');
+  assert.equal(finance.gymName, '3D Gym');
+  assert.equal(finance.address, 'Sukabumi');
+  assert.equal(finance.printedAt, '10/12/2026 12:44');
+  assert.equal(finance.printedBy, '3dgym-management');
+  assert.deepEqual(finance.income.map((row) => [row.label, row.amount]), [
+    ['Layanan Gym', 450000],
+    ['Penjualan Produk', 50000],
+  ]);
+  assert.equal(finance.taxDiscountAmount, 0);
+  assert.deepEqual(finance.expenses.map(({ id, description, category, amount }) => [id, description, category, amount]), [
+    ['EXP-1', 'Listrik', 'Operasional', 10000],
+  ]);
+  assert.deepEqual(finance.payroll.map(({ name, position, net }) => [name, position, net]), [
+    ['Ayu', 'Pelatih', 110000],
+  ]);
+  assert.deepEqual(finance.totals, {
+    income: 500000,
+    expenses: 10000,
+    payroll: 110000,
+    netProfit: 380000,
+  });
+  assert.ok(finance.csvRows.some((row) => row.includes('Total Pemasukan') && row.includes('Rp 500.000')));
+  assert.ok(finance.csvRows.some((row) => row.includes('LABA BERSIH') && row.includes('Rp 380.000')));
+  assert.ok(finance.csvRows.every((row) => !row.join(' ').match(/Pending|Rejected|Budi/)));
+});
+
+test('empty financial statement has zero totals and empty detail groups', () => {
+  const report = buildReport('keuangan', {
+    periodType: 'daily',
+    date: '2026-12-10',
+  }, makeAdminData());
+
+  assert.deepEqual(report.finance.income, []);
+  assert.deepEqual(report.finance.expenses, []);
+  assert.deepEqual(report.finance.payroll, []);
+  assert.deepEqual(report.finance.totals, {
+    income: 0,
+    expenses: 0,
+    payroll: 0,
+    netProfit: 0,
+  });
+});
+
+test('financial report preview renders the statement layout and escapes gym settings', async () => {
+  const { listeners, ready } = createAdminHarness(createStorage(), {
+    workspace: {
+      gym_settings: [{
+        id: 1,
+        gym_name: '<img src=x onerror=alert(1)>',
+        address: 'Sukabumi',
+      }],
+      service_transactions: [{
+        id: 'TX-1',
+        kind: 'gym_baru',
+        total_amount: 450000,
+        status: 'disetujui',
+        created_at: '2026-12-10T05:44:00Z',
+        reviewed_at: '2026-12-10T05:44:00Z',
+      }],
+    },
+  });
+  const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
+  const card = {
+    querySelector(selector) {
+      if (selector === '[data-report-period-type="keuangan"]') return { value: 'monthly' };
+      if (selector === '[data-report-date="keuangan"]') return { value: '2026-12' };
+      if (selector === '[data-report-preview]') return preview;
+      return null;
+    },
+  };
+  const target = {
+    dataset: { action: 'report-preview', reportType: 'keuangan' },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-report-card]') return card;
+      return null;
+    },
+  };
+
+  await ready;
+  await listeners.get('click')({ target });
+
+  assert.equal(preview.hidden, false);
+  assert.match(preview.innerHTML, /admin-report-preview__table--finance/);
+  assert.match(preview.innerHTML, /LAPORAN KEUANGAN/);
+  assert.match(preview.innerHTML, /Pemasukan \(Penjualan Lunas\)/);
+  assert.match(preview.innerHTML, /Pengeluaran Operasional/);
+  assert.match(preview.innerHTML, /Gaji Pegawai/);
+  assert.match(preview.innerHTML, /Ringkasan/);
+  assert.match(preview.innerHTML, /Tidak ada data/);
+  assert.match(preview.innerHTML, /LABA BERSIH/);
+  assert.match(preview.innerHTML, /Layanan Gym<\/td><td>450\.000/);
+  assert.match(preview.innerHTML, /Total Pemasukan<\/td><td>450\.000/);
+  assert.match(preview.innerHTML, /admin-finance-table--wide/);
+  assert.match(preview.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(preview.innerHTML, /<img src=x/);
+});
+
+test('financial report print, DOC, and CSV exports include the statement and totals', async () => {
+  const { listeners, ready } = createAdminHarness(createStorage());
+  const card = {
+    querySelector(selector) {
+      if (selector === '[data-report-period-type="keuangan"]') return { value: 'monthly' };
+      if (selector === '[data-report-date="keuangan"]') return { value: '2026-12' };
+      return null;
+    },
+  };
+  const makeTarget = (action) => ({
+    dataset: { action, reportType: 'keuangan' },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-report-card]') return card;
+      return null;
+    },
+  });
+  const printOutput = [];
+  const popup = {
+    document: {
+      open() {},
+      write(value) { printOutput.push(value); },
+      close() {},
+    },
+    focus() {},
+    print() {},
+  };
+  const blobs = [];
+  const deferred = [];
+  const link = { click() {}, remove() {} };
+  const previousOpen = globalThis.open;
+  const previousDocument = globalThis.document;
+  const previousCreateObjectURL = globalThis.URL.createObjectURL;
+  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
+  const previousSetTimeout = globalThis.setTimeout;
+
+  await ready;
+  globalThis.open = () => popup;
+  globalThis.document = {
+    body: { appendChild() {} },
+    createElement: () => link,
+  };
+  globalThis.URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return `blob:finance-${blobs.length}`;
+  };
+  globalThis.URL.revokeObjectURL = () => {};
+  globalThis.setTimeout = (callback) => {
+    deferred.push(callback);
+    return deferred.length;
+  };
+  try {
+    await listeners.get('click')({ target: makeTarget('report-pdf') });
+    await listeners.get('click')({ target: makeTarget('report-doc') });
+    await listeners.get('click')({ target: makeTarget('report-csv') });
+    const docOutput = await blobs[0].text();
+    const csvOutput = await blobs[1].text();
+
+    assert.match(printOutput.join(''), /LAPORAN KEUANGAN/);
+    assert.match(docOutput, /LABA BERSIH/);
+    assert.match(csvOutput, /Total Pemasukan/);
+    assert.match(csvOutput, /LABA BERSIH/);
+    assert.match(csvOutput, /Desember 2026/);
+  } finally {
+    globalThis.open = previousOpen;
+    globalThis.document = previousDocument;
+    globalThis.URL.createObjectURL = previousCreateObjectURL;
+    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
+    globalThis.setTimeout = previousSetTimeout;
+  }
 });
 
 test('admin UI copy does not use em dash punctuation', () => {

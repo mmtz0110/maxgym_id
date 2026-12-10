@@ -35,7 +35,7 @@
       user_profiles: 'id, full_name, birth_place, birth_date, gender, phone, email, address, role, account_status, created_at',
       members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, created_at',
       gym_memberships: 'id, member_id, start_date, expiration_date, duration_months, membership_kind, status',
-      employees: 'id, nip, full_name, gender, job_title, phone, status',
+      employees: 'id, nip, full_name, gender, job_title, phone, status, created_at',
       staff_accounts: 'id, profile_id, full_name, email, staff_type, status, employee_id',
       employee_attendance: 'id, employee_id, attendance_date, check_in, check_out, status, record_source',
       member_attendance: 'id, member_id, attendance_date, check_in, check_out, status, attendance_type, record_source',

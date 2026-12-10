@@ -685,6 +685,7 @@
       department: employee.department,
       phone: employee.phone,
       status: employee.status,
+      createdAt: employee.created_at,
     }));
     const staff = (workspace.staff_accounts || []).map((account) => ({
       id: account.profile_id,
@@ -1741,14 +1742,18 @@
   function reportsMarkup(data) {
     const today = localTimestamp().date;
     const cards = REPORT_DEFINITIONS.map((definition) => {
-      const isPayroll = definition.type === 'gaji';
-      const period = isPayroll ? today.slice(0, 7) : today;
-      const report = buildReport(definition.type, isPayroll ? { month: period } : { date: today }, data);
+      const defaultPeriodType = definition.type === 'keuangan' ? 'monthly' : 'daily';
+      const period = defaultPeriodType === 'monthly' ? today.slice(0, 7) : today;
+      const filters = defaultPeriodType === 'monthly'
+        ? { periodType: defaultPeriodType, month: period }
+        : { periodType: defaultPeriodType, date: period };
+      const report = buildReport(definition.type, filters, data);
+      const selectedPeriod = resolveReportPeriod(filters);
       const manualRows = definition.type === 'pencairan-akhir'
-        ? data.reportRows.filter((row) => row.date === today) : [];
-      const manualForm = definition.type === 'pencairan-akhir' ? `<form class="admin-pencairan-form" data-pencairan-form><label class="admin-field"><span>Nama</span><input class="form-control" name="name" type="text" required></label><label class="admin-field"><span>Jumlah (Rp)</span><input class="form-control" name="amount" type="number" min="0" step="1" required></label><label class="admin-field"><span>Metode bayar</span><select class="form-select" name="method"><option value="tunai">Tunai</option><option value="transfer">Transfer</option></select></label><button class="admin-button" type="submit">Tambah baris manual</button></form><div class="admin-pencairan-rows">${manualRows.map((row) => `<div class="admin-pencairan-row"><span>${escapeHTML(row.name)}</span><strong>${formatMoney(row.amount)}</strong><button class="admin-button admin-button--danger" type="button" data-action="delete-pencairan-row" data-id="${escapeHTML(row.id)}">Hapus</button></div>`).join('') || '<p class="admin-empty">Belum ada baris pencairan manual untuk tanggal ini.</p>'}</div>` : '';
-      const emptyState = report.rows.length ? '' : '<p class="admin-empty">Belum ada data untuk tanggal ini. Pilih tanggal lain atau tambahkan data melalui modul terkait.</p>';
-      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${period}</p></div></div><label class="admin-field" for="report-date-${definition.type}"><span>${isPayroll ? 'Bulan laporan' : 'Tanggal laporan'}</span><input class="form-control" id="report-date-${definition.type}" type="${isPayroll ? 'month' : 'date'}" value="${period}" data-report-date="${definition.type}"></label>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-preview" data-report-type="${definition.type}">Tampilkan laporan</button><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button><button class="admin-button admin-button--quiet" type="button" data-action="report-csv" data-report-type="${definition.type}">Unduh CSV</button></div><div class="admin-report-preview" data-report-preview role="region" aria-live="polite" hidden></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
+        ? data.reportRows.filter((row) => reportDateMatches(row, selectedPeriod)) : [];
+      const manualForm = definition.type === 'pencairan-akhir' ? `<form class="admin-pencairan-form" data-pencairan-form><label class="admin-field"><span>Tanggal pencairan</span><input class="form-control" name="date" type="date" value="${today}" data-payout-date required></label><label class="admin-field"><span>Nama</span><input class="form-control" name="name" type="text" required></label><label class="admin-field"><span>Jumlah (Rp)</span><input class="form-control" name="amount" type="number" min="0" step="1" required></label><label class="admin-field"><span>Metode bayar</span><select class="form-select" name="method"><option value="tunai">Tunai</option><option value="transfer">Transfer</option></select></label><button class="admin-button" type="submit">Tambah baris manual</button></form><div class="admin-pencairan-rows">${manualRows.map((row) => `<div class="admin-pencairan-row"><span>${escapeHTML(row.name)}</span><strong>${formatMoney(row.amount)}</strong><button class="admin-button admin-button--danger" type="button" data-action="delete-pencairan-row" data-id="${escapeHTML(row.id)}">Hapus</button></div>`).join('') || '<p class="admin-empty">Belum ada baris pencairan untuk periode ini.</p>'}</div>` : '';
+      const emptyState = report.rows.length ? '' : '<p class="admin-empty">Belum ada data untuk periode ini. Pilih periode lain atau tambahkan data melalui modul terkait.</p>';
+      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${escapeHTML(report.periodLabel)}</p></div></div><div class="admin-report-period-controls"><label class="admin-field" for="report-period-type-${definition.type}"><span>Periode</span><select class="form-select" id="report-period-type-${definition.type}" data-report-period-type="${definition.type}" data-report-type="${definition.type}"><option value="daily"${defaultPeriodType === 'daily' ? ' selected' : ''}>Harian</option><option value="weekly"${defaultPeriodType === 'weekly' ? ' selected' : ''}>Mingguan</option><option value="monthly"${defaultPeriodType === 'monthly' ? ' selected' : ''}>Bulanan</option></select></label><label class="admin-field" for="report-date-${definition.type}"><span>Tanggal/Bulan acuan</span><input class="form-control" id="report-date-${definition.type}" type="${defaultPeriodType === 'monthly' ? 'month' : 'date'}" value="${period}" data-report-date="${definition.type}"></label></div>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-preview" data-report-type="${definition.type}">Tampilkan laporan</button><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button><button class="admin-button admin-button--quiet" type="button" data-action="report-csv" data-report-type="${definition.type}">Unduh CSV</button></div><div class="admin-report-preview" data-report-preview role="region" aria-live="polite" hidden></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
     }).join('');
     return `<div class="admin-report-grid"><header class="admin-report-intro"><h2>Generate Laporan</h2><p>Setiap jenis laporan memiliki tanggal dan keluaran sendiri. PDF memakai dialog cetak browser, DOC kompatibel dengan Microsoft Word.</p></header>${cards}</div>`;
   }
@@ -3281,16 +3286,77 @@
     return `${businessDate.year}-${businessDate.month}-${businessDate.day}`;
   }
 
-  function reportDateMatches(record, date) {
-    if (!date) return true;
+  function resolveReportPeriod(filters = {}) {
+    const type = ['daily', 'weekly', 'monthly'].includes(filters.periodType)
+      ? filters.periodType
+      : filters.month ? 'monthly' : 'daily';
+    const selected = String(type === 'monthly'
+      ? filters.month || filters.date || ''
+      : filters.date || '').trim();
+    if (!selected) {
+      return { type, startDate: '', endDate: '', label: type === 'monthly' ? 'Semua bulan' : 'Semua tanggal' };
+    }
+
+    const month = selected.slice(0, 7);
+    if (type === 'monthly') {
+      const [year, monthNumber] = month.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+      const startDate = `${month}-01`;
+      const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+      const label = new Intl.DateTimeFormat('id-ID', {
+        month: 'long', year: 'numeric', timeZone: 'Asia/Jakarta',
+      }).format(new Date(`${startDate}T12:00:00+07:00`));
+      return { type, startDate, endDate, label };
+    }
+
+    const anchor = selected.slice(0, 10);
+    const anchorDate = new Date(`${anchor}T00:00:00Z`);
+    const dayOffset = type === 'weekly' ? (anchorDate.getUTCDay() + 6) % 7 : 0;
+    const start = new Date(anchorDate.getTime() - dayOffset * 86400000);
+    const end = new Date(start.getTime() + (type === 'weekly' ? 6 : 0) * 86400000);
+    const toDate = (date) => date.toISOString().slice(0, 10);
+    const startDate = toDate(start);
+    const endDate = toDate(end);
+    const dateLabel = (value, options = { day: 'numeric', month: 'long', year: 'numeric' }) =>
+      new Intl.DateTimeFormat('id-ID', { ...options, timeZone: 'Asia/Jakarta' })
+        .format(new Date(`${value}T12:00:00+07:00`));
+    const label = type === 'weekly'
+      ? `${dateLabel(startDate)} - ${dateLabel(endDate)}`
+      : dateLabel(startDate);
+    return { type, startDate, endDate, label };
+  }
+
+  function reportDateMatches(record, period) {
+    if (!period.startDate) return true;
     const value = record.date || record.tgl_transaksi || record.created_at || '';
-    return reportBusinessDate(value) === date;
+    const date = reportBusinessDate(value);
+    return date >= period.startDate && date <= period.endDate;
+  }
+
+  function isPayrollPaid(record) {
+    return ['dibayar', 'paid', 'selesai'].includes(String(record.status || '').toLowerCase());
+  }
+
+  function formatFinancePrintTime(value) {
+    const date = new Date(value);
+    const validDate = Number.isNaN(date.getTime()) ? new Date() : date;
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      timeZone: 'Asia/Jakarta',
+    }).formatToParts(validDate).map(({ type, value: part }) => [type, part]));
+    return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute}`;
   }
 
   function buildReport(type, filters = {}, source = currentAdminData) {
     const definition = REPORT_DEFINITIONS.find((item) => item.type === type);
     if (!definition) throw new Error('Jenis laporan tidak dikenal.');
-    const date = String(filters.date || '').trim();
+    const selectedPeriod = resolveReportPeriod(filters);
+    const date = selectedPeriod.startDate;
     const data = source || EMPTY_ADMIN_DATA;
     const users = data.users || [];
     const members = users.filter((record) => record.role === 'member');
@@ -3357,7 +3423,7 @@
     let rows = [];
 
     if (type === 'absen-pegawai') {
-      rows = employeeAttendance.filter((record) => reportDateMatches(record, date)).map((record) => [
+      rows = employeeAttendance.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [
         employees.find((employee) => String(employee.id || employee.id_user) === String(record.employeeId))?.name || 'Pegawai',
         record.date || '', record.time || '', record.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar', record.status || '',
       ]);
@@ -3365,62 +3431,146 @@
       rows = memberAttendance.filter((record) => {
         const isPt = record.isPt === true || record.is_pt === true || record.category === 'pt'
           || record.type === 'pt' || record.jenis === 'pt' || record.jenis_transaksi === 'pt';
-        return reportDateMatches(record, date) && (type === 'absen-member-pt' ? isPt : !isPt);
+        return reportDateMatches(record, selectedPeriod) && (type === 'absen-member-pt' ? isPt : !isPt);
       }).map((record) => [
         record.name || members.find((member) => member.id_user === record.memberId)?.nama_lengkap || 'Member',
         record.date || '', record.time || '', record.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar', record.status || '',
       ]);
     } else if (type === 'data-pegawai') {
-      rows = employees.map((record) => [record.nip || '', record.name || record.nama_lengkap || '', record.gender || record.jenis_kelamin || '', record.phone || record.no_telepon || '', record.title || record.jabatan || '']);
+      rows = employees.filter((record) => reportDateMatches({
+        date: record.joinDate || record.createdAt || record.created_at,
+      }, selectedPeriod)).map((record) => [record.nip || '', record.name || record.nama_lengkap || '', record.gender || record.jenis_kelamin || '', record.phone || record.no_telepon || '', record.title || record.jabatan || '']);
     } else if (type === 'data-member') {
-      rows = members.map((record) => [record.memberNumber ? `MEM-${record.memberNumber}` : '', record.nama_lengkap || '', record.email || '', record.no_telepon || '', record.tanggal_lahir || '', record.tempat_lahir || '', record.jenis_kelamin || '', record.alamat || '', record.joinDate || '', record.expirationDate || '']);
+      rows = members.filter((record) => reportDateMatches({
+        date: record.joinDate || record.createdAt || record.created_at,
+      }, selectedPeriod)).map((record) => [record.memberNumber ? `MEM-${record.memberNumber}` : '', record.nama_lengkap || '', record.email || '', record.no_telepon || '', record.tanggal_lahir || '', record.tempat_lahir || '', record.jenis_kelamin || '', record.alamat || '', record.joinDate || '', record.expirationDate || '']);
     } else if (type === 'transaksi') {
-      rows = transactionLines.filter((record) => reportDateMatches(record, date)).map((record) => [
+      rows = transactionLines.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [
         record.code || '', record.kind, record.customer, reportBusinessDate(record.date), record.itemName,
         String(record.quantity), formatMoney(record.subtotal), record.status || '',
       ]);
     } else if (type === 'keuangan') {
       rows = [
-        ...approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, date))
+        ...approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, selectedPeriod))
           .map((record) => [
             reportBusinessDate(record.incomeDate), 'Pemasukan',
             `${record.kind}: ${record.itemName}${record.kind === 'Penjualan produk' ? ` × ${record.quantity}` : ''}`,
             formatMoney(record.subtotal), formatMoney(0), formatMoney(record.subtotal),
           ]),
-        ...expenses.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pengeluaran', record.description || record.category || '', formatMoney(0), formatMoney(record.amount), formatMoney(-Number(record.amount || 0))]),
+        ...expenses.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', 'Pengeluaran', record.description || record.category || '', formatMoney(0), formatMoney(record.amount), formatMoney(-Number(record.amount || 0))]),
         ...(data.payroll || []).filter((record) => {
           const paid = ['dibayar', 'paid', 'selesai'].includes(String(record.status || '').toLowerCase());
-          return paid && reportDateMatches({ date: record.paidAt }, date);
+          return paid && reportDateMatches({ date: record.paidAt }, selectedPeriod);
         }).map((record) => {
           const amount = Number(record.base || 0) + Number(record.bonus || 0);
           return [reportBusinessDate(record.paidAt), 'Pengeluaran', `Gaji ${record.employee || 'Pegawai'}`, formatMoney(0), formatMoney(amount), formatMoney(-amount)];
         }),
       ];
     } else if (type === 'gaji') {
-      const month = String(filters.month || date || '').slice(0, 7);
-      rows = (data.payroll || []).filter((record) => String(record.period || '').slice(0, 7) === month)
+      const month = selectedPeriod.startDate.slice(0, 7);
+      rows = (data.payroll || []).filter((record) => selectedPeriod.type === 'monthly'
+        ? String(record.period || '').slice(0, 7) === month
+        : ['dibayar', 'paid', 'selesai'].includes(String(record.status || '').toLowerCase())
+          && reportDateMatches({ date: record.paidAt }, selectedPeriod))
         .map((record) => {
           const base = Number(record.base || 0);
           const bonus = Number(record.bonus || 0);
           return [record.employee || employees.find((employee) => String(employee.id) === String(record.employeeId))?.name || 'Pegawai', String(record.period || '').slice(0, 7), formatMoney(base), formatMoney(bonus), formatMoney(base + bonus), record.status || ''];
         });
     } else if (type === 'pencairan-akhir') {
-      rows = manualRows.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', record.name || '', formatMoney(record.amount)]);
+      rows = manualRows.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', record.name || '', formatMoney(record.amount)]);
     } else {
       rows = [
-        ...employeeAttendance.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Absensi Pegawai', record.id || '', employees.find((employee) => String(employee.id || employee.id_user) === String(record.employeeId))?.name || 'Pegawai', record.status || '', '']),
-        ...memberAttendance.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Absensi Member', record.id || '', record.name || 'Member', record.status || '', '']),
-        ...employees.map((record) => ['', 'Data Pegawai', record.id || '', record.name || record.nama_lengkap || '', record.status || '', '']),
-        ...members.map((record) => ['', 'Data Member', record.id_user || '', record.nama_lengkap || '', record.status_akun || '', '']),
-        ...transactions.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', record.kind, record.code || '', record.customer, record.status || '', formatMoney(record.total)]),
-        ...expenses.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pengeluaran', record.id || '', record.description || record.category || '', '', formatMoney(record.amount)]),
-        ...manualRows.filter((record) => reportDateMatches(record, date)).map((record) => [record.date || '', 'Pencairan-Akhir', record.id || '', record.name || '', '', formatMoney(record.amount)]),
+        ...employeeAttendance.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', 'Absensi Pegawai', record.id || '', employees.find((employee) => String(employee.id || employee.id_user) === String(record.employeeId))?.name || 'Pegawai', record.status || '', '']),
+        ...memberAttendance.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', 'Absensi Member', record.id || '', record.name || 'Member', record.status || '', '']),
+        ...employees.filter((record) => reportDateMatches({
+          date: record.joinDate || record.createdAt || record.created_at,
+        }, selectedPeriod)).map((record) => [record.joinDate || record.createdAt || record.created_at || '', 'Data Pegawai', record.id || '', record.name || record.nama_lengkap || '', record.status || '', '']),
+        ...members.filter((record) => reportDateMatches({
+          date: record.joinDate || record.createdAt || record.created_at,
+        }, selectedPeriod)).map((record) => [record.joinDate || record.createdAt || record.created_at || '', 'Data Member', record.id_user || '', record.nama_lengkap || '', record.status_akun || '', '']),
+        ...transactions.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', record.kind, record.code || '', record.customer, record.status || '', formatMoney(record.total)]),
+        ...expenses.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', 'Pengeluaran', record.id || '', record.description || record.category || '', '', formatMoney(record.amount)]),
+        ...manualRows.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [record.date || '', 'Pencairan-Akhir', record.id || '', record.name || '', '', formatMoney(record.amount)]),
       ];
     }
-    const reportPeriod = type === 'gaji'
-      ? String(filters.month || date || '').slice(0, 7) || 'Semua bulan'
-      : date || 'Semua tanggal';
-    return { title: definition.title, period: reportPeriod, columns: definition.columns, rows };
+    const reportPeriod = selectedPeriod.type === 'monthly'
+      ? selectedPeriod.startDate.slice(0, 7) || 'Semua bulan'
+      : String(filters.date || '').trim() || 'Semua tanggal';
+    let finance;
+    if (type === 'keuangan') {
+      const incomeTotals = new Map();
+      approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, selectedPeriod))
+        .forEach((record) => {
+          const label = String(record.kind).toLowerCase().includes('produk') ? 'Penjualan Produk' : 'Layanan Gym';
+          incomeTotals.set(label, (incomeTotals.get(label) || 0) + record.subtotal);
+        });
+      const income = ['Layanan Gym', 'Penjualan Produk']
+        .filter((label) => incomeTotals.has(label))
+        .map((label) => ({ label, amount: incomeTotals.get(label) }));
+      const financeExpenses = expenses.filter((record) => reportDateMatches(record, selectedPeriod))
+        .map((record) => ({
+          date: reportBusinessDate(record.date),
+          id: record.id || '',
+          description: record.description || '',
+          category: record.category || '',
+          amount: Number(record.amount || 0),
+        }));
+      const financePayroll = (data.payroll || []).filter((record) =>
+        isPayrollPaid(record) && reportDateMatches({ date: record.paidAt }, selectedPeriod))
+        .map((record) => {
+          const employee = employees.find((entry) => String(entry.id) === String(record.employeeId));
+          return {
+            period: String(record.period || '').slice(0, 7),
+            name: record.employee || employee?.name || 'Pegawai',
+            position: employee?.title || '',
+            net: Number(record.base || 0) + Number(record.bonus || 0),
+          };
+        });
+      const taxDiscountAmount = 0;
+      const totals = {
+        income: income.reduce((total, row) => total + row.amount, taxDiscountAmount),
+        expenses: financeExpenses.reduce((total, row) => total + row.amount, 0),
+        payroll: financePayroll.reduce((total, row) => total + row.net, 0),
+      };
+      totals.netProfit = totals.income - totals.expenses - totals.payroll;
+      const csvColumns = ['Bagian', 'Tanggal', 'ID', 'Keterangan', 'Kategori', 'Jumlah (Rp)'];
+      const csvRows = [
+        ...income.map((row) => ['Pemasukan', '', '', row.label, '', formatMoney(row.amount)]),
+        ['Pemasukan', '', '', 'PPN / Pajak / Diskon', '', formatMoney(taxDiscountAmount)],
+        ['Pemasukan', '', '', 'Total Pemasukan', '', formatMoney(totals.income)],
+        ...financeExpenses.map((row) => ['Pengeluaran Operasional', row.date, row.id, row.description, row.category, formatMoney(row.amount)]),
+        ['Pengeluaran Operasional', '', '', 'Total Pengeluaran', '', formatMoney(totals.expenses)],
+        ...financePayroll.map((row) => ['Gaji Pegawai', row.period, '', row.name, row.position, formatMoney(row.net)]),
+        ['Gaji Pegawai', '', '', 'Total Gaji', '', formatMoney(totals.payroll)],
+        ['Ringkasan', '', '', 'Total Pemasukan', '', formatMoney(totals.income)],
+        ['Ringkasan', '', '', 'Total Pengeluaran', '', formatMoney(totals.expenses)],
+        ['Ringkasan', '', '', 'Total Gaji', '', formatMoney(totals.payroll)],
+        ['Ringkasan', '', '', 'LABA BERSIH', '', formatMoney(totals.netProfit)],
+      ];
+      finance = {
+        gymName: data.settings?.gymName || '3D Gym',
+        address: data.settings?.address || 'Sukabumi',
+        printedAt: formatFinancePrintTime(filters.printedAt || new Date().toISOString()),
+        printedBy: filters.printedBy || 'Admin',
+        income,
+        taxDiscountAmount,
+        expenses: financeExpenses,
+        payroll: financePayroll,
+        totals,
+        csvColumns,
+        csvRows,
+      };
+    }
+    return {
+      title: definition.title,
+      period: reportPeriod,
+      periodType: selectedPeriod.type,
+      periodLabel: selectedPeriod.label,
+      columns: definition.columns,
+      rows,
+      ...(finance ? { finance } : {}),
+    };
   }
 
   function renderQrPreviews(container, documentObject) {
@@ -3548,19 +3698,59 @@
     };
   }
 
+  function financialStatementMarkup(report) {
+    const { finance } = report;
+    const formatAmount = (value) => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(Number(value) || 0);
+    const formatPayrollPeriod = (value) => {
+      const month = String(value || '').match(/^(\d{4})-(\d{2})$/);
+      if (!month) return value || '';
+      return new Intl.DateTimeFormat('id-ID', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(new Date(`${month[1]}-${month[2]}-01T00:00:00Z`));
+    };
+    const statementTable = (headers, rows, emptyMessage, totals = []) => {
+      const tableClass = headers.length >= 5 ? ' admin-finance-table--wide' : '';
+      const cells = (row) => row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('');
+      const totalRows = totals.map((row) => {
+        const rowClass = row[0] === 'LABA BERSIH' ? 'admin-finance-table__net' : 'admin-finance-table__total';
+        return `<tr class="${rowClass}">${cells(row)}</tr>`;
+      }).join('');
+      const emptyRow = `<tr><td colspan="${headers.length}">${escapeHTML(emptyMessage)}</td></tr>`;
+      return `<div class="admin-finance-table-wrap"><table class="admin-finance-table${tableClass}"><thead><tr>${headers.map((header) => `<th scope="col">${escapeHTML(header)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${cells(row)}</tr>`).join('') || emptyRow}${totalRows}</tbody></table></div>`;
+    };
+    const incomeRows = finance.income.map((row) => [row.label, formatAmount(row.amount)]);
+    const expenseRows = finance.expenses.map((row) => [
+      row.date, row.id, row.description, row.category, formatAmount(row.amount),
+    ]);
+    const payrollRows = finance.payroll.map((row) => [
+      formatPayrollPeriod(row.period), row.name, row.position, formatAmount(row.net),
+    ]);
+    const summaryRows = [
+      ['Total Pemasukan', formatAmount(finance.totals.income)],
+      ['Total Pengeluaran', formatAmount(finance.totals.expenses)],
+      ['Total Gaji', formatAmount(finance.totals.payroll)],
+    ];
+    return `<article class="admin-finance-statement"><header class="admin-finance-statement__header"><h1>${escapeHTML(finance.gymName)}</h1><p>${escapeHTML(finance.address)}</p><h2>LAPORAN KEUANGAN</h2><p>Periode: ${escapeHTML(report.periodLabel)} • Dicetak ${escapeHTML(finance.printedAt)} oleh ${escapeHTML(finance.printedBy)}</p></header><section><h3>Pemasukan (Penjualan Lunas)</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], incomeRows, 'Tidak ada data', [['PPN / Pajak / Diskon', formatAmount(finance.taxDiscountAmount)], ['Total Pemasukan', formatAmount(finance.totals.income)]])}</section><section><h3>Pengeluaran Operasional</h3>${statementTable(['Tanggal', 'ID', 'Deskripsi', 'Kategori', 'Jumlah (Rp)'], expenseRows, 'Tidak ada data', [['Total', '', '', '', formatAmount(finance.totals.expenses)]])}</section><section><h3>Gaji Pegawai</h3>${statementTable(['Bulan', 'Nama', 'Jabatan', 'Total Bersih (Rp)'], payrollRows, 'Tidak ada data', [['Total', '', '', formatAmount(finance.totals.payroll)]])}</section><section class="admin-finance-statement__summary"><h3>Ringkasan</h3>${statementTable(['Keterangan', 'Jumlah (Rp)'], summaryRows, '', [['LABA BERSIH', formatAmount(finance.totals.netProfit)]])}</section></article>`;
+  }
+
   function reportTable(report) {
+    if (report.finance) return financialStatementMarkup(report);
     const numberedReport = reportWithRowNumbers(report);
-    return `<table><caption>${escapeHTML(numberedReport.title)}: ${escapeHTML(numberedReport.period)}</caption><thead><tr>${numberedReport.columns.map((column) => `<th scope="col">${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${numberedReport.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${numberedReport.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
+    return `<table><caption>${escapeHTML(numberedReport.title)}: ${escapeHTML(report.periodLabel || numberedReport.period)}</caption><thead><tr>${numberedReport.columns.map((column) => `<th scope="col">${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${numberedReport.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${numberedReport.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
   }
 
   function downloadReportCsv(report) {
     if (!root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan berkas CSV.');
     const escapeCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
     const numberedReport = reportWithRowNumbers(report);
+    const columns = report.finance?.csvColumns || numberedReport.columns;
+    const rows = report.finance?.csvRows || numberedReport.rows;
     const csv = [
-      [numberedReport.title, `Periode: ${numberedReport.period}`],
-      numberedReport.columns,
-      ...numberedReport.rows,
+      [numberedReport.title, `Periode: ${report.periodLabel || numberedReport.period}`],
+      columns,
+      ...rows,
     ].map((row) => row.map(escapeCell).join(',')).join('\r\n');
     const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' });
     const link = root.document.createElement('a');
@@ -3575,8 +3765,12 @@
   function openReportPrint(report) {
     const popup = root.open?.('', '_blank');
     if (!popup) throw new Error('Jendela laporan tidak dapat dibuka. Izinkan pop-up lalu coba lagi.');
+    const documentHeading = report.finance ? '' : `<h1>${escapeHTML(report.title)}</h1><p>Periode: ${escapeHTML(report.periodLabel || report.period)}</p>`;
+    const financeStyles = report.finance
+      ? '.admin-finance-statement{display:grid;gap:20px}.admin-finance-statement__header{text-align:center;border-bottom:2px solid #111827;padding-bottom:12px}.admin-finance-statement__header h1,.admin-finance-statement__header h2,.admin-finance-statement__header p{margin:4px}.admin-finance-statement h3{margin:0 0 8px}.admin-finance-table-wrap{overflow:visible}.admin-finance-table{font-size:12px}.admin-finance-table--wide{min-width:0}.admin-finance-table th,.admin-finance-table td{padding:6px}.admin-finance-table__total{font-weight:700}.admin-finance-table__net{font-size:16px;font-weight:800}'
+      : '';
     popup.document.open();
-    popup.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHTML(report.title)}</title><style>body{font:14px Arial,sans-serif;color:#111827;margin:32px}h1{font-size:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #b8c0cc;padding:8px;text-align:left}th{background:#eef1f5}@media print{body{margin:12mm}}</style></head><body><h1>${escapeHTML(report.title)}</h1><p>Periode: ${escapeHTML(report.period)}</p>${reportTable(report)}</body></html>`);
+    popup.document.write(`<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHTML(report.title)}</title><style>body{font:14px Arial,sans-serif;color:#111827;margin:32px}h1{font-size:24px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #b8c0cc;padding:8px;text-align:left}th{background:#eef1f5}${financeStyles}@media print{body{margin:12mm}}</style></head><body>${documentHeading}${reportTable(report)}</body></html>`);
     popup.document.close();
     popup.focus?.();
     popup.print?.();
@@ -3584,7 +3778,8 @@
 
   function downloadReportDoc(report) {
     if (!root.document?.body || !root.URL?.createObjectURL) throw new Error('Browser tidak dapat menyiapkan dokumen DOC.');
-    const documentHtml = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHTML(report.title)}</title></head><body><h1>${escapeHTML(report.title)}</h1><p>Periode: ${escapeHTML(report.period)}</p>${reportTable(report)}</body></html>`;
+    const documentHeading = report.finance ? '' : `<h1>${escapeHTML(report.title)}</h1><p>Periode: ${escapeHTML(report.periodLabel || report.period)}</p>`;
+    const documentHtml = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${escapeHTML(report.title)}</title></head><body>${documentHeading}${reportTable(report)}</body></html>`;
     const blob = new Blob(['\ufeff', documentHtml], { type: 'application/msword;charset=utf-8' });
     const link = root.document.createElement('a');
     link.href = root.URL.createObjectURL(blob);
@@ -3620,6 +3815,24 @@
     const app = options.app || root.MaxGymApp || (typeof require === 'function' ? require('./app.js') : null);
     const renderActive = (moduleId) => refreshAdminWorkspace(options, session, app, moduleId);
     const qrViewerModal = doc.querySelector('#qr-viewer-modal');
+    main.addEventListener('change', (event) => {
+      const target = event.target;
+      if (!target.matches?.('[data-report-period-type]')) return;
+      const type = target.dataset.reportType;
+      const input = target.closest('[data-report-card]')?.querySelector(`[data-report-date="${type}"]`);
+      if (!input) return;
+      if (target.value === 'monthly' && input.type !== 'month') {
+        const month = input.value.slice(0, 7);
+        input.value = '';
+        input.type = 'month';
+        input.value = month;
+      } else if (target.value !== 'monthly' && input.type !== 'date') {
+        const date = input.value ? `${input.value}-01` : localTimestamp().date;
+        input.value = '';
+        input.type = 'date';
+        input.value = date;
+      }
+    });
     if (qrViewerModal && qrViewerModal.dataset.qrDownloadBound !== 'true') {
       qrViewerModal.dataset.qrDownloadBound = 'true';
       qrViewerModal.addEventListener('click', async (event) => {
@@ -3670,7 +3883,7 @@
           }
           await renderActive('qr');
         } else {
-          const date = container.querySelector('[data-report-date="pencairan-akhir"]')?.value || localTimestamp().date;
+          const date = container.querySelector('[data-payout-date]')?.value || localTimestamp().date;
           const values = valuesFromForm(form);
           unwrapAdminResult(await adminDataAccess().insertAdminRecord('payout_report_rows', {
             payout_date: date,
@@ -3733,15 +3946,24 @@
         } else if (action.startsWith('report-')) {
           const type = target.dataset.reportType;
           const card = target.closest('[data-report-card]');
-          const date = card.querySelector(`[data-report-date="${type}"]`)?.value || '';
-          const filters = type === 'gaji' ? { month: date } : { date };
+          const periodType = card.querySelector(`[data-report-period-type="${type}"]`)?.value;
+          const selectedValue = card.querySelector(`[data-report-date="${type}"]`)?.value || '';
+          const resolvedType = periodType || (selectedValue.length === 7 ? 'monthly' : 'daily');
+          const filters = resolvedType === 'monthly'
+            ? { periodType: resolvedType, month: selectedValue }
+            : { periodType: resolvedType, date: selectedValue };
+          if (type === 'keuangan') {
+            filters.printedAt = new Date().toISOString();
+            filters.printedBy = session?.nama_lengkap || session?.name || session?.email || 'Admin';
+          }
           const report = buildReport(type, filters, currentAdminData);
           if (action === 'report-preview') {
             const preview = card.querySelector('[data-report-preview]');
             if (!preview) throw new Error('Area pratinjau laporan tidak tersedia.');
-            preview.innerHTML = `<div class="admin-report-preview__table">${reportTable(report)}</div>`;
+            const previewClass = report.finance ? ' admin-report-preview__table--finance' : '';
+            preview.innerHTML = `<div class="admin-report-preview__table${previewClass}">${reportTable(report)}</div>`;
             preview.hidden = false;
-            preview.setAttribute?.('aria-label', `${report.title}, periode ${report.period}`);
+            preview.setAttribute?.('aria-label', `${report.title}, periode ${report.periodLabel || report.period}`);
           } else if (action === 'report-pdf') openReportPrint(report);
           else if (action === 'report-doc') downloadReportDoc(report);
           else downloadReportCsv(report);
