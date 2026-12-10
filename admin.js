@@ -642,7 +642,7 @@
         category: QR_CATEGORIES[record.category],
         categoryKey: record.category,
         recordId: record.employee_id || record.member_id || record.staff_account_id,
-        name: source?.name || source?.nama_lengkap || 'Identitas',
+        name: record.label || source?.name || source?.nama_lengkap || 'Identitas',
         payload: record.payload,
         createdAt: record.created_at,
         updatedAt: record.updated_at,
@@ -2282,8 +2282,8 @@
       return unwrapAdminResult(await adminDataAccess().insertAdminRecord('qr_codes', {
         category: key,
         ...identity,
+        label: source.name,
         payload,
-        ...(session?.id_user ? { created_by: session.id_user } : {}),
       }));
     };
     main.addEventListener('submit', async (event) => {
@@ -2298,15 +2298,7 @@
         if (form.matches('[data-qr-edit-form]')) {
           const label = String(valuesFromForm(form).name || '').trim();
           if (!label) throw new Error('Nama QR harus diisi.');
-          const qrRecord = currentAdminData.qrRecords.find((entry) => String(entry.id) === String(form.dataset.qrId));
-          if (!qrRecord) throw new Error('QR yang dipilih tidak lagi tersedia.');
-          if (qrRecord.categoryKey === 'pegawai') {
-            unwrapAdminResult(await adminDataAccess().updateAdminRecord('employees', qrRecord.recordId, { full_name: label }));
-          } else if (qrRecord.categoryKey === 'member') {
-            unwrapAdminResult(await adminDataAccess().updateAdminRecord('user_profiles', qrRecord.recordId, { full_name: label }));
-          } else {
-            unwrapAdminResult(await adminDataAccess().updateAdminRecord('staff_accounts', qrRecord.recordId, { full_name: label }));
-          }
+          unwrapAdminResult(await adminDataAccess().updateAdminRecord('qr_codes', form.dataset.qrId, { label }));
           await renderActive('qr');
         } else {
           const date = container.querySelector('[data-report-date="pencairan-akhir"]')?.value || localTimestamp().date;

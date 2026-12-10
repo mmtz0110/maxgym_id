@@ -369,6 +369,7 @@ body[data-page="admin-dashboard"] {
 .admin-table td { min-width: 96px; padding: 11px 10px; border-bottom: 1px solid #e5e9ef; text-align: left; vertical-align: middle; }
 .admin-table th { color: #5f6b7b; background: #f8fafc; font-size: 11px; }
 .admin-table td { color: #263244; }
+.admin-table td.is-expired { color: #b42332; font-weight: 700; }
 .admin-table .admin-row-actions { min-width: 150px; }
 .admin-table td small.admin-guest-email,
 .admin-table td small.admin-guest-receipt-state { display: block; margin-top: 4px; overflow-wrap: anywhere; font-size: 12px; font-weight: 500; }
@@ -459,6 +460,8 @@ body[data-page="admin-dashboard"] {
 .admin-dash-source { display: flex; align-items: center; gap: 8px; margin: 0; color: #697386; font-size: 12px; }
 .admin-dash-source .bi { color: #b94700; }
 .admin-print-receipt { display: none; }
+#cashier-receipt-modal .admin-receipt-preview { max-height: 65vh; overflow-y: auto; }
+#cashier-receipt-modal .admin-print-receipt { display: block; width: min(100%, 440px); margin: 0 auto; padding: 16px; }
 .admin-scanner-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, .75fr);
@@ -551,6 +554,7 @@ body[data-page="admin-dashboard"] {
   body * { visibility: hidden !important; }
   .admin-print-receipt,
   .admin-print-receipt * { visibility: visible !important; }
+  #cashier-receipt-modal .admin-print-receipt { display: none !important; visibility: hidden !important; }
   .admin-print-receipt {
     position: fixed !important;
     inset: 0 auto auto 0 !important;
@@ -935,6 +939,8 @@ html[data-admin-theme="dark"] .admin-report-preview td {
   color: var(--admin-text);
   border-color: var(--admin-border);
 }
+
+html[data-admin-theme="dark"] .admin-table td.is-expired { color: #ff8585; }
 
 html[data-admin-theme="dark"] .admin-table td small,
 html[data-admin-theme="dark"] .admin-table td small.admin-guest-email,

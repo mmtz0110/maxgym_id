@@ -33,8 +33,9 @@
     ]);
     const adminWorkspaceColumns = {
       user_profiles: 'id, full_name, birth_place, birth_date, gender, phone, email, address, role, account_status, created_at',
-      members: 'id, profile_id, full_name, birth_place, birth_date, gender, phone, email, address, status, source, created_at',
-      employees: 'id, full_name, job_title, department, phone, status',
+      members: 'id, profile_id, member_number, full_name, birth_place, birth_date, gender, phone, email, address, status, source, created_at',
+      gym_memberships: 'id, member_id, start_date, expiration_date, duration_months, membership_kind, status',
+      employees: 'id, nip, full_name, gender, job_title, phone, status',
       staff_accounts: 'id, profile_id, full_name, email, staff_type, status, employee_id',
       employee_attendance: 'id, employee_id, attendance_date, check_in, check_out, status, record_source',
       member_attendance: 'id, member_id, attendance_date, check_in, check_out, status, attendance_type, record_source',
@@ -443,6 +444,15 @@
         }
         return execute((client) => client.from(table).delete().eq(idColumn, id));
       },
+      deleteAdminTransaction(table, id) {
+        if (!['service_transactions', 'service_sales', 'sales'].includes(table)) {
+          return Promise.resolve({ data: null, error: new Error('Jenis transaksi tidak dikenal.') });
+        }
+        return execute((client) => client.rpc('delete_admin_transaction', {
+          p_table: table,
+          p_id: id,
+        }));
+      },
       createServiceProduct(input = {}) {
         const values = mapServiceProductInput(input);
         return execute((client) => client
@@ -570,6 +580,33 @@
           .map((field) => [field, input[field]]));
         return execute((client) => invokeApi(client, '/api/create-member', body));
       },
+      createAdminMember(input = {}) {
+        const fields = ['full_name', 'email', 'phone', 'birth_date', 'birth_place', 'gender', 'address', 'join_date', 'expiration_date'];
+        const body = {
+          action: 'create',
+          ...Object.fromEntries(fields
+            .filter((field) => input[field] !== undefined)
+            .map((field) => [field, input[field]])),
+        };
+        return execute((client) => invokeApi(client, '/api/manage-member', body));
+      },
+      updateAdminMember(input = {}) {
+        const fields = ['full_name', 'email', 'phone', 'birth_date', 'birth_place', 'gender', 'address', 'join_date', 'expiration_date'];
+        const body = {
+          action: 'update',
+          member_id: input.memberId,
+          ...Object.fromEntries(fields
+            .filter((field) => input[field] !== undefined)
+            .map((field) => [field, input[field]])),
+        };
+        return execute((client) => invokeApi(client, '/api/manage-member', body));
+      },
+      deleteAdminMember(input = {}) {
+        return execute((client) => invokeApi(client, '/api/manage-member', {
+          action: 'delete',
+          member_id: input.memberId,
+        }));
+      },
       importMembers(rows = []) {
         if (!Array.isArray(rows) || rows.length === 0) {
           return Promise.resolve({ data: null, error: new Error('Daftar member untuk impor harus berisi minimal satu baris.') });
@@ -585,6 +622,13 @@
             .map((field) => [field, input[field]])),
         };
         return execute((client) => invokeApi(client, '/api/manage-staff', body));
+      },
+      deleteAdminStaff(input = {}) {
+        return execute((client) => invokeApi(client, '/api/manage-staff', {
+          action: 'delete',
+          ...(input.profileId ? { profile_id: input.profileId } : {}),
+          ...(input.staffAccountId ? { staff_account_id: input.staffAccountId } : {}),
+        }));
       },
       setMemberStatus(input = {}) {
         const body = {

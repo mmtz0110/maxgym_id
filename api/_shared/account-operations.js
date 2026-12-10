@@ -14,12 +14,33 @@ function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function isValidCalendarDate(value) {
+  const parsedDate = new Date(`${value}T00:00:00Z`);
+  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && !Number.isNaN(parsedDate.getTime())
+    && parsedDate.toISOString().slice(0, 10) === value;
+}
+
 function isValidBirthDate(birthDate) {
   const parsedBirthDate = new Date(`${birthDate}T00:00:00Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(birthDate)
     && !Number.isNaN(parsedBirthDate.getTime())
     && parsedBirthDate.toISOString().slice(0, 10) === birthDate
     && birthDate <= new Date().toISOString().slice(0, 10);
+}
+
+function membershipDurationMonths(startDate, expirationDate) {
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const expiration = new Date(`${expirationDate}T00:00:00Z`);
+  return Math.max(1,
+    (expiration.getUTCFullYear() - start.getUTCFullYear()) * 12
+    + expiration.getUTCMonth() - start.getUTCMonth());
+}
+
+function jakartaDateToday() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
 }
 
 function requestMethodError(request) {
@@ -249,6 +270,177 @@ async function manageMember(request, dependencies) {
   const context = await getAuthorizedBody(request, dependencies, ['kasir', 'super_admin']);
   if (context.error) return context.error;
   const { adminClient, body } = context;
+  if (body.action === 'delete') {
+    const memberId = body.member_id;
+    if (!isUuid(memberId)) return jsonResult(400, { error: 'ID member tidak valid.' });
+    let registry;
+    try {
+      registry = await adminClient.from('members').select('id, profile_id').eq('id', memberId).maybeSingle();
+    } catch {
+      return jsonResult(502, { error: 'Layanan data member tidak dapat dihubungi.' });
+    }
+    if (registry.error) return jsonResult(500, { error: 'Data member gagal dibaca.' });
+    if (!registry.data) return jsonResult(404, { error: 'Member tidak ditemukan.' });
+    if (registry.data.profile_id) {
+      let deleted;
+      try {
+        deleted = await adminClient.auth.admin.deleteUser(registry.data.profile_id);
+      } catch {
+        return jsonResult(502, { error: 'Layanan akun member tidak dapat dihubungi.' });
+      }
+      if (deleted.error) return jsonResult(409, { error: 'Member masih terhubung ke transaksi dan tidak dapat dihapus.' });
+    } else {
+      let deleted;
+      try {
+        deleted = await adminClient.from('members').delete().eq('id', memberId).select('id').maybeSingle();
+      } catch {
+        return jsonResult(502, { error: 'Layanan penghapusan member tidak dapat dihubungi.' });
+      }
+      if (deleted.error) return jsonResult(409, { error: 'Member masih terhubung ke transaksi dan tidak dapat dihapus.' });
+      if (!deleted.data) return jsonResult(404, { error: 'Member tidak ditemukan.' });
+    }
+    return jsonResult(200, { data: { id: memberId } });
+  }
+
+  if (body.action === 'create') {
+    const fullName = normalizeText(body.full_name);
+    const email = normalizeText(body.email).toLowerCase();
+    const phone = normalizeText(body.phone);
+    const birthDate = normalizeText(body.birth_date);
+    const birthPlace = normalizeText(body.birth_place);
+    const gender = normalizeText(body.gender);
+    const address = normalizeText(body.address);
+    const joinDate = normalizeText(body.join_date);
+    const expirationDate = normalizeText(body.expiration_date);
+    if (!fullName || !email || !phone || !birthDate || !joinDate || !expirationDate) {
+      return jsonResult(400, { error: 'Nama, email, telepon, tanggal lahir, tanggal join, dan tanggal expired wajib diisi.' });
+    }
+    if (!isValidEmail(email)) return jsonResult(400, { error: 'Format email tidak valid.' });
+    if (!isValidBirthDate(birthDate)) return jsonResult(400, { error: 'Tanggal lahir tidak valid.' });
+    if (!isValidCalendarDate(joinDate) || !isValidCalendarDate(expirationDate) || expirationDate < joinDate) {
+      return jsonResult(400, { error: 'Tanggal join dan expired tidak valid.' });
+    }
+    if (!['', 'L', 'P'].includes(gender)) return jsonResult(400, { error: 'Jenis kelamin tidak valid.' });
+
+    let created;
+    try {
+      created = await adminClient.from('members').insert({
+        full_name: fullName,
+        email,
+        phone,
+        birth_date: birthDate,
+        birth_place: birthPlace,
+        gender,
+        address,
+        status: 'aktif',
+        source: 'manual',
+      }).select('id, member_number').single();
+    } catch {
+      return jsonResult(502, { error: 'Layanan pendaftaran member tidak dapat dihubungi.' });
+    }
+    if (created.error || !created.data?.id) {
+      return jsonResult(500, { error: 'Data member gagal disimpan.' });
+    }
+    const durationMonths = membershipDurationMonths(joinDate, expirationDate);
+    let membership;
+    try {
+      membership = await adminClient.from('gym_memberships').insert({
+        member_id: created.data.id,
+        start_date: joinDate,
+        expiration_date: expirationDate,
+        duration_months: durationMonths,
+        bonus_months: 0,
+        membership_kind: 'baru',
+        status: expirationDate >= jakartaDateToday() ? 'aktif' : 'expired',
+      }).select('id').single();
+    } catch {
+      membership = { error: new Error('Membership tidak dapat disimpan.') };
+    }
+    if (membership.error || !membership.data?.id) {
+      try {
+        await adminClient.from('members').delete().eq('id', created.data.id);
+      } catch {}
+      return jsonResult(500, { error: 'Tanggal membership gagal disimpan; data member dibatalkan.' });
+    }
+    return jsonResult(201, { data: created.data });
+  }
+
+  if (body.action === 'update') {
+    const memberId = body.member_id;
+    const fullName = normalizeText(body.full_name);
+    const email = normalizeText(body.email).toLowerCase();
+    const phone = normalizeText(body.phone);
+    const birthDate = normalizeText(body.birth_date);
+    const birthPlace = normalizeText(body.birth_place);
+    const gender = normalizeText(body.gender);
+    const address = normalizeText(body.address);
+    const joinDate = normalizeText(body.join_date);
+    const expirationDate = normalizeText(body.expiration_date);
+    if (!isUuid(memberId) || !fullName || !email || !phone || !birthDate || !joinDate || !expirationDate) {
+      return jsonResult(400, { error: 'Data member tidak lengkap.' });
+    }
+    if (!isValidEmail(email) || !isValidBirthDate(birthDate)
+      || !isValidCalendarDate(joinDate) || !isValidCalendarDate(expirationDate)
+      || expirationDate < joinDate || !['', 'L', 'P'].includes(gender)) {
+      return jsonResult(400, { error: 'Data member atau tanggal membership tidak valid.' });
+    }
+
+    let registry;
+    try {
+      registry = await adminClient.from('members').select('id, profile_id').eq('id', memberId).maybeSingle();
+    } catch {
+      return jsonResult(502, { error: 'Layanan data member tidak dapat dihubungi.' });
+    }
+    if (registry.error) return jsonResult(500, { error: 'Data member gagal dibaca.' });
+    if (!registry.data) return jsonResult(404, { error: 'Member tidak ditemukan.' });
+
+    const profileValues = {
+      full_name: fullName,
+      email,
+      phone,
+      birth_date: birthDate,
+      birth_place: birthPlace,
+      gender,
+      address,
+    };
+    const profileTable = registry.data.profile_id ? 'user_profiles' : 'members';
+    let savedProfile;
+    try {
+      savedProfile = await adminClient.from(profileTable).update(profileValues)
+        .eq('id', memberId).select('id').maybeSingle();
+    } catch {
+      return jsonResult(502, { error: 'Layanan perubahan data member tidak dapat dihubungi.' });
+    }
+    if (savedProfile.error) return jsonResult(500, { error: 'Data member gagal disimpan.' });
+    if (!savedProfile.data) return jsonResult(404, { error: 'Member tidak ditemukan.' });
+
+    const membershipValues = {
+      start_date: joinDate,
+      expiration_date: expirationDate,
+      duration_months: membershipDurationMonths(joinDate, expirationDate),
+      status: expirationDate >= jakartaDateToday() ? 'aktif' : 'expired',
+    };
+    let savedMembership;
+    try {
+      savedMembership = await adminClient.from('gym_memberships').update(membershipValues)
+        .eq('member_id', memberId).select('id').maybeSingle();
+      if (!savedMembership.error && !savedMembership.data) {
+        savedMembership = await adminClient.from('gym_memberships').insert({
+          ...membershipValues,
+          member_id: memberId,
+          bonus_months: 0,
+          membership_kind: 'baru',
+        }).select('id').single();
+      }
+    } catch {
+      return jsonResult(502, { error: 'Layanan perubahan membership tidak dapat dihubungi.' });
+    }
+    if (savedMembership.error || !savedMembership.data?.id) {
+      return jsonResult(500, { error: 'Tanggal membership gagal disimpan.' });
+    }
+    return jsonResult(200, { data: { id: memberId } });
+  }
+
   const memberId = body.member_id;
   const accountStatus = body.account_status;
   if (!isUuid(memberId) || !['aktif', 'nonaktif'].includes(accountStatus)) {
@@ -527,6 +719,31 @@ async function manageStaff(request, dependencies) {
   const { body, adminClient } = context;
   if (body.action === 'create') return createStaff(body, adminClient);
   if (body.action === 'invite') return inviteStaff(body, adminClient);
+  if (body.action === 'delete') {
+    if (body.profile_id && isUuid(body.profile_id)) {
+      let result;
+      try {
+        result = await adminClient.auth.admin.deleteUser(body.profile_id);
+      } catch {
+        return jsonResult(502, { error: 'Layanan penghapusan petugas tidak dapat dihubungi.' });
+      }
+      if (result.error) return jsonResult(409, { error: 'Akun petugas tidak dapat dihapus.' });
+      return jsonResult(200, { data: { id: body.profile_id } });
+    }
+    if (body.staff_account_id && isUuid(body.staff_account_id)) {
+      let result;
+      try {
+        result = await adminClient.from('staff_accounts').delete()
+          .eq('id', body.staff_account_id).select('id').maybeSingle();
+      } catch {
+        return jsonResult(502, { error: 'Layanan penghapusan petugas tidak dapat dihubungi.' });
+      }
+      if (result.error) return jsonResult(409, { error: 'Data petugas masih memiliki catatan yang terhubung.' });
+      if (!result.data) return jsonResult(404, { error: 'Petugas tidak ditemukan.' });
+      return jsonResult(200, { data: result.data });
+    }
+    return jsonResult(400, { error: 'ID petugas tidak valid.' });
+  }
   if (body.action !== 'update' && body.action !== 'deactivate') {
     return jsonResult(400, { error: 'Tindakan pengelolaan petugas tidak dikenal.' });
   }

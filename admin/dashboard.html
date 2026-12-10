@@ -80,6 +80,13 @@
             </form>
           </div></div>
         </div>
+        <div class="modal fade" id="cashier-receipt-modal" tabindex="-1" aria-labelledby="cashier-receipt-title" aria-hidden="true">
+          <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
+            <div class="modal-header"><h2 class="modal-title" id="cashier-receipt-title">Struk Transaksi</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+            <div class="modal-body"><div class="admin-receipt-preview" data-cashier-receipt-preview></div></div>
+            <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Tutup</button><button class="admin-button" type="button" data-action="print-cashier-receipt"><i class="bi bi-printer" aria-hidden="true"></i> Cetak Struk</button></div>
+          </div></div>
+        </div>
       </main>
       <footer class="app-footer-note" data-gym-footer role="contentinfo"></footer>
     </section>
@@ -114,21 +121,22 @@
   <div class="modal fade" id="create-member-modal" tabindex="-1" aria-labelledby="create-member-title" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable"><div class="modal-content">
       <form id="create-member-form">
-        <div class="modal-header"><h2 class="modal-title" id="create-member-title">Daftarkan Member</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
+        <div class="modal-header"><h2 class="modal-title" id="create-member-title">Tambah Member</h2><button class="btn-close" type="button" data-bs-dismiss="modal" aria-label="Tutup"></button></div>
         <div class="modal-body">
           <div class="admin-form-grid">
-            <label class="admin-field"><span>Nama lengkap</span><input class="form-control" name="nama_lengkap" required></label>
+            <label class="admin-field"><span>Nama lengkap</span><input class="form-control" name="full_name" required></label>
             <label class="admin-field"><span>Email</span><input class="form-control" name="email" type="email" required></label>
-            <label class="admin-field"><span>Nomor telepon</span><input class="form-control" name="no_telepon" type="tel" required></label>
-            <label class="admin-field"><span>Tanggal lahir</span><input class="form-control" name="tanggal_lahir" type="date" required></label>
-            <label class="admin-field"><span>Tempat lahir</span><input class="form-control" name="tempat_lahir"></label>
-            <label class="admin-field"><span>Jenis kelamin</span><select class="form-select" name="jenis_kelamin"><option value="">Pilih jenis kelamin</option><option value="L">Laki-laki</option><option value="P">Perempuan</option></select></label>
-            <label class="admin-field"><span>Password</span><input class="form-control" name="password" type="password" minlength="6" required></label>
-            <label class="admin-field"><span>Alamat</span><input class="form-control" name="alamat"></label>
+            <label class="admin-field"><span>Nomor telepon</span><input class="form-control" name="phone" type="tel" required></label>
+            <label class="admin-field"><span>Tanggal lahir</span><input class="form-control" name="birth_date" type="date" required></label>
+            <label class="admin-field"><span>Tempat lahir</span><input class="form-control" name="birth_place"></label>
+            <label class="admin-field"><span>Jenis kelamin</span><select class="form-select" name="gender"><option value="">Pilih jenis kelamin</option><option value="L">Laki-laki</option><option value="P">Perempuan</option></select></label>
+            <label class="admin-field"><span>Alamat</span><input class="form-control" name="address"></label>
+            <label class="admin-field"><span>Tanggal join</span><input class="form-control" name="join_date" type="date" required></label>
+            <label class="admin-field"><span>Tanggal expired</span><input class="form-control" name="expiration_date" type="date" required></label>
           </div>
           <p id="create-member-message" class="form-message" role="status" aria-live="polite"></p>
         </div>
-        <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit">Aktifkan akun member</button></div>
+        <div class="modal-footer"><button class="admin-button admin-button--quiet" type="button" data-bs-dismiss="modal">Batal</button><button class="admin-button" type="submit">Simpan Member</button></div>
       </form>
     </div></div>
   </div>
