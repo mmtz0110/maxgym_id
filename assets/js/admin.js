@@ -47,7 +47,7 @@
     scanner: {
       globalName: 'Html5Qrcode',
       src: 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js',
-      error: 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk memakai kamera atau unggah gambar QR.',
+      error: 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk unggah gambar QR.',
     },
     qr: {
       globalName: 'QRCode',
@@ -656,6 +656,7 @@
       status_akun: profile.account_status,
       created_at: profile.created_at,
       ...(profile.role === 'member' ? {
+        memberId: membersByProfileId.get(String(profile.id))?.id || profile.id,
         memberNumber: membersByProfileId.get(String(profile.id))?.member_number,
         profileImagePath: membersByProfileId.get(String(profile.id))?.profile_image_path || null,
         joinDate: membershipsByMember.get(String(profile.id))?.start_date || String(profile.created_at || '').slice(0, 10),
@@ -667,6 +668,7 @@
       .filter((member) => !member.profile_id)
       .map((member) => ({
         id_user: member.id,
+        memberId: member.id,
         nama_lengkap: member.full_name,
         tempat_lahir: member.birth_place,
         tanggal_lahir: member.birth_date,
@@ -1229,9 +1231,16 @@
       form = doc.querySelector('#admin-record-form');
       if (!modal || !form) return false;
       form.reset?.();
+      if (moduleId === 'members') {
+        modal.querySelector?.('[data-admin-notice]')?.removeAttribute?.('hidden');
+        const notice = modal.querySelector?.('[data-admin-notice]');
+        if (notice) notice.textContent = '';
+      }
       form.dataset.adminForm = moduleId;
       const idField = form.elements?.namedItem?.('id');
-      if (idField) idField.value = record ? String(record[idKey]) : '';
+      if (idField) idField.value = record
+        ? String(moduleId === 'members' ? (record.memberId || record[idKey]) : record[idKey])
+        : '';
       const fields = modal.querySelector('[data-admin-modal-fields]');
       if (!fields) return false;
       const isServiceProduct = moduleId === 'products'
@@ -1242,7 +1251,13 @@
         const editableFields = moduleId === 'staff' && record
           ? config.fields.filter(([name]) => name !== 'password')
           : config.fields;
-        fields.innerHTML = `<input type="hidden" name="id" value="${escapeHTML(record ? record[idKey] : '')}"><div class="admin-form-grid">${editableFields.map((field) => fieldMarkup(field, record?.[field[0]] ?? '', !['tempat_lahir', 'jenis_kelamin', 'alamat', 'gender'].includes(field[0]))).join('')}</div>`;
+        const photoField = moduleId === 'members' && record
+          ? '<label class="admin-field" for="edit-member-profile-image"><span>Foto profil (opsional)</span><input class="form-control" id="edit-member-profile-image" name="profile_image" type="file" accept="image/*"></label>'
+          : '';
+        const hiddenRecordId = record
+          ? (moduleId === 'members' ? (record.memberId || record[idKey]) : record[idKey])
+          : '';
+        fields.innerHTML = `<input type="hidden" name="id" value="${escapeHTML(hiddenRecordId)}"><div class="admin-form-grid">${editableFields.map((field) => fieldMarkup(field, record?.[field[0]] ?? '', !['tempat_lahir', 'jenis_kelamin', 'alamat', 'gender'].includes(field[0]))).join('')}${photoField}</div>`;
       }
       const title = modal.querySelector('[data-admin-modal-title]');
       if (title) title.textContent = `${record ? 'Ubah' : 'Tambah'} ${isServiceProduct ? 'Layanan Gym' : config.title.replace(/^Data /, '')}`;
@@ -1815,7 +1830,7 @@
       <section class="admin-surface admin-scanner-tools"><h2>Kontrol pemindaian</h2><div class="admin-scanner-controls">
         <form class="admin-scanner-control" data-scanner-payload-form><label class="admin-field" for="admin-scanner-hid-input"><span>Input scanner USB</span><input class="form-control" id="admin-scanner-hid-input" data-scanner-hid-input name="payload" type="text" autocomplete="off" spellcheck="false" aria-describedby="admin-scanner-hid-help" placeholder="Arahkan scanner ke sini" required></label><p class="admin-scanner-note" id="admin-scanner-hid-help">Scanner USB yang mengirim tombol Enter akan mengirim satu pemindaian. Kolom kembali fokus setelah hasil diterima.</p><button class="admin-button" type="submit">Kirim absensi</button></form>
         <div class="admin-scanner-control"><label class="admin-field" for="admin-scanner-camera-select"><span>Pilih kamera</span><select class="form-select" id="admin-scanner-camera-select" data-scanner-camera-select disabled><option value="">Muat daftar kamera dahulu</option></select></label><div class="admin-scanner-actions"><button class="admin-button admin-button--quiet" type="button" data-action="scanner-enumerate">Muat kamera</button><button class="admin-button" type="button" data-action="scanner-start" disabled aria-controls="admin-scanner-camera">Mulai kamera</button><button class="admin-button admin-button--quiet" type="button" data-action="scanner-stop" disabled aria-controls="admin-scanner-camera">Hentikan kamera</button></div><label class="admin-scanner-mirror"><input type="checkbox" data-scanner-mirror><span>Mirror pratinjau kamera</span></label></div>
-        <label class="admin-field" for="admin-scanner-image"><span>Unggah gambar QR</span><input class="form-control" id="admin-scanner-image" type="file" accept="image/*" data-scanner-image></label><p class="admin-scanner-note">Setelah satu QR valid terbaca kamera, mulai ulang untuk memindai QR berikutnya. Kamera dan unggah gambar memakai pustaka pemindai QR; scanner USB tetap dapat digunakan tanpa kamera.</p>
+        <label class="admin-field" for="admin-scanner-image"><span>Unggah gambar QR</span><input class="form-control" id="admin-scanner-image" type="file" accept="image/*" data-scanner-image></label><p class="admin-scanner-note">Setelah satu QR valid terbaca dari kamera, mulai ulang untuk memindai QR berikutnya. Kamera memakai jsQR 1.4.0; unggah gambar QR memakai Html5Qrcode. Scanner USB tetap dapat digunakan tanpa kamera.</p>
       </div></section>
       <section class="admin-surface admin-scanner-activity"><div class="admin-section-heading"><div><h2>Aktivitas absensi hari ini</h2><p>Catatan terbaru dari sistem untuk pegawai, member, dan petugas.</p></div></div>${scannerRecentAttendanceMarkup(data)}</section>
     </div>`;
@@ -2017,7 +2032,7 @@
   }
 
   function html5QrCodeError() {
-    return 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk memakai kamera atau unggah gambar QR.';
+    return 'Pustaka html5-qrcode tidak tersedia. Periksa koneksi internet untuk unggah gambar QR.';
   }
 
   function cameraPermissionError(error) {
@@ -2864,6 +2879,10 @@
       if (moduleId && !canAccessAdminModule(normalizeAdminRole(session?.role), moduleId)) return;
       const values = valuesFromForm(form);
       if (moduleId === 'members' && !values.id) return;
+      const memberProfileImageFile = moduleId === 'members'
+        ? form.querySelector?.('[name="profile_image"]')?.files?.[0] || null
+        : null;
+      delete values.profile_image;
       if (pendingAdminSubmissions.has(form)) return;
       pendingAdminSubmissions.add(form);
       const submitButton = form.querySelector?.('button[type="submit"], input[type="submit"]');
@@ -2875,12 +2894,57 @@
         submitButton.textContent = 'Menyimpan...';
       }
       try {
+        let memberProfileImage = null;
+        if (memberProfileImageFile) {
+          try {
+            memberProfileImage = await convertMemberProfileImage(memberProfileImageFile);
+          } catch (error) {
+            setNotice(form.closest('[data-admin-content]') || form.closest('#admin-record-modal'), error.message || 'Foto profil tidak dapat diproses.');
+            throw error;
+          }
+        }
         const savedRecord = await saveAdminRecord(moduleId, values);
+        let memberProfileImageError = null;
+        if (memberProfileImage) {
+          try {
+            const existingMember = moduleId === 'members'
+              ? currentAdminData.users.find((user) => user.role === 'member' && String(user.id_user) === String(values.id))
+              : null;
+            const existingPath = existingMember?.profileImagePath || null;
+            const existingFixedMemberId = typeof existingPath === 'string'
+              ? existingPath.match(/^(.+)\/profile\.webp$/)?.[1] || null
+              : null;
+            const memberId = String(
+              existingMember?.memberId
+              || existingFixedMemberId
+              || savedRecord?.id
+              || values.id
+              || '',
+            );
+            if (!memberId) throw new Error('ID member tidak tersedia untuk menyimpan foto profil.');
+            const uploadedImage = unwrapAdminResult(
+              await adminDataAccess().uploadMemberProfileImage(memberId, memberProfileImage),
+            );
+            if (!uploadedImage?.path) throw new Error('Path foto profil tidak diterima setelah unggah.');
+            if (existingPath !== `${memberId}/profile.webp`) {
+              unwrapAdminResult(
+                await adminDataAccess().updateAdminMemberProfileImage(memberId, uploadedImage.path),
+              );
+            }
+          } catch (error) {
+            memberProfileImageError = error;
+          }
+        }
         closeAdminModal();
         await renderActive(moduleId);
         const noticeContainer = (options.document || root.document)
           .querySelector(`[data-admin-module-panel="${moduleId}"] [data-admin-content]`);
-        setNotice(noticeContainer, 'Perubahan berhasil disimpan.');
+        const resultNoticeContainer = noticeContainer || form.closest?.('#admin-record-modal');
+        if (memberProfileImageError) {
+          setNotice(resultNoticeContainer, `Perubahan member berhasil disimpan, tetapi foto profil tidak tersimpan: ${memberProfileImageError.message}`);
+        } else {
+          setNotice(resultNoticeContainer, 'Perubahan berhasil disimpan.');
+        }
         if (!values.id && (moduleId === 'employees' || moduleId === 'staff')) {
           try {
             const category = moduleId === 'employees' ? 'pegawai' : 'penjaga';

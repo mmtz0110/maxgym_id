@@ -281,7 +281,7 @@ test('member profile image data access uploads, signs, persists, and removes Web
     bucket: 'profile_images',
     path,
     blob: webpBlob,
-    options: { contentType: 'image/webp', upsert: false },
+    options: { contentType: 'image/webp', upsert: true },
   });
 
   assert.deepEqual(await data.createMemberProfileImageUrl(path), {
@@ -315,6 +315,41 @@ test('member profile image data access uploads, signs, persists, and removes Web
     bucket: 'profile_images',
     paths: [path],
   });
+});
+
+test('member photo edit contract keeps the fixed member WebP path for replacement', async () => {
+  const memberId = '00000000-0000-0000-0000-000000000029';
+  const path = `${memberId}/profile.webp`;
+  const calls = [];
+  const client = {
+    auth: {
+      getSession: async () => ({ data: { session: { access_token: 'replacement-token' } }, error: null }),
+    },
+    storage: {
+      from(bucket) {
+        return {
+          upload(objectPath, blob, options) {
+            calls.push({ bucket, objectPath, blob, options });
+            return Promise.resolve({ data: { path: objectPath }, error: null });
+          },
+          createSignedUrl: async () => ({ data: { signedUrl: 'https://storage.example.test/fixed.webp' }, error: null }),
+        };
+      },
+    },
+  };
+  const data = createDataAccess(() => client);
+  const webpBlob = { type: 'image/webp' };
+
+  const result = await data.uploadMemberProfileImage(memberId, webpBlob);
+
+  assert.equal(result.error, null);
+  assert.equal(result.data.path, path);
+  assert.deepEqual(calls, [{
+    bucket: 'profile_images',
+    objectPath: path,
+    blob: webpBlob,
+    options: { contentType: 'image/webp', upsert: true },
+  }]);
 });
 
 test('member profile image upload is removed when staff path persistence fails', async () => {

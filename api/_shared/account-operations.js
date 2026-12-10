@@ -270,6 +270,29 @@ async function manageMember(request, dependencies) {
   const context = await getAuthorizedBody(request, dependencies, ['kasir', 'super_admin']);
   if (context.error) return context.error;
   const { adminClient, body } = context;
+  if (body.action === 'set_profile_image') {
+    const memberId = body.member_id;
+    const expectedPath = `${memberId}/profile.webp`;
+    if (!isUuid(memberId) || body.profile_image_path !== expectedPath) {
+      return jsonResult(400, { error: 'Path foto profil member tidak valid.' });
+    }
+
+    let updated;
+    try {
+      updated = await adminClient
+        .from('members')
+        .update({ profile_image_path: expectedPath })
+        .eq('id', memberId)
+        .select('id')
+        .maybeSingle();
+    } catch {
+      return jsonResult(502, { error: 'Layanan penyimpanan foto profil tidak dapat dihubungi.' });
+    }
+    if (updated.error) return jsonResult(500, { error: 'Path foto profil member gagal disimpan.' });
+    if (!updated.data) return jsonResult(404, { error: 'Member tidak ditemukan.' });
+    return jsonResult(200, { data: { id: memberId, profile_image_path: expectedPath } });
+  }
+
   if (body.action === 'delete') {
     const memberId = body.member_id;
     if (!isUuid(memberId)) return jsonResult(400, { error: 'ID member tidak valid.' });

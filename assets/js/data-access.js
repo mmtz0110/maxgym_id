@@ -655,7 +655,7 @@
         return execute(async (client) => {
           const result = await client.storage
             .from(memberProfileImageBucket)
-            .upload(path, webpBlob, { contentType: 'image/webp', upsert: false });
+            .upload(path, webpBlob, { contentType: 'image/webp', upsert: true });
           if (result.error) return { data: null, error: result.error };
           return { data: { path }, error: null };
         });

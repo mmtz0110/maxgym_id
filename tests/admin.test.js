@@ -110,6 +110,35 @@ test('admin workspace maps profile photo paths for account and operational membe
   assert.equal(result.users.find((user) => user.id_user === operationalId).profileImagePath, `${operationalId}/profile.webp`);
 });
 
+test('admin workspace exposes the actual members.id for account and operational member edits', () => {
+  const profileId = '00000000-0000-0000-0000-000000000201';
+  const operationalId = '00000000-0000-0000-0000-000000000202';
+  const result = mapAdminWorkspace({
+    user_profiles: [{
+      id: profileId,
+      full_name: 'Member Akun',
+      role: 'member',
+      account_status: 'aktif',
+    }],
+    members: [
+      { id: profileId, profile_id: profileId, full_name: 'Member Akun', status: 'aktif' },
+      { id: operationalId, profile_id: null, full_name: 'Member Operasional', status: 'aktif' },
+    ],
+  });
+
+  assert.equal(result.users.find((user) => user.id_user === profileId).memberId, profileId);
+  assert.equal(result.users.find((user) => user.id_user === operationalId).memberId, operationalId);
+});
+
+test('member profile_id schema guarantees account member UUID equals members.id', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, '../supabase/migrations/20261208000000_unified_member_registry.sql'),
+    'utf8',
+  );
+  assert.match(migration, /CONSTRAINT members_profile_id_matches_id CHECK \(profile_id IS NULL OR profile_id = id\)/);
+  assert.match(migration, /profile_id uuid UNIQUE REFERENCES public\.user_profiles \(id\)/);
+});
+
 test('member profile images convert readable PNG and JPEG files to WebP', async () => {
   await withMemberImageBrowser({}, async (calls) => {
     for (const type of ['image/png', 'image/jpeg']) {
@@ -1599,6 +1628,162 @@ test('editing a member updates its profile and membership through the admin endp
   assert.equal(updatedMember.expiration_date, '2027-01-01');
   assert.equal(workspace.user_profiles[0].full_name, 'Budi Updated');
   assert.equal(workspace.user_profiles[0].account_status, 'aktif');
+});
+
+test('member edit modal exposes an optional accessible photo picker only for edits', async () => {
+  const storage = createStorage();
+  const profile = {
+    id: 'profile-photo-uuid',
+    role: 'member',
+    full_name: 'Budi',
+    email: 'budi@example.com',
+    account_status: 'aktif',
+  };
+  const harness = createModalHarness(storage, 'admin', {
+    user_profiles: [profile],
+  });
+  await harness.ready;
+  const staleNotice = { textContent: 'Foto sebelumnya gagal diproses.' };
+  harness.modal.querySelector = (selector) => ({
+    '[data-admin-modal-title]': harness.title,
+    '[data-admin-modal-fields]': harness.fields,
+    '[data-admin-notice]': staleNotice,
+  })[selector] || null;
+
+  assert.equal(openAdminModal('members', profile.id), true);
+  assert.match(harness.fields.innerHTML, /<label[^>]*for="edit-member-profile-image"/);
+  assert.match(harness.fields.innerHTML, /<input[^>]*id="edit-member-profile-image"[^>]*name="profile_image"[^>]*type="file"[^>]*accept="image\/\*"/);
+  assert.equal(harness.form.dataset.adminForm, 'members');
+  assert.equal(staleNotice.textContent, '');
+});
+
+test('member edit converts first and replaces an existing fixed photo without persisting the path again', async () => {
+  const storage = createStorage();
+  const profile = { id: 'profile-fixed', role: 'member', full_name: 'Budi', account_status: 'aktif' };
+  const memberId = '00000000-0000-0000-0000-000000000101';
+  const fixedPath = `${memberId}/profile.webp`;
+  const calls = [];
+  const browserEvents = [];
+  const harness = createModalHarness(storage, 'admin', {
+    user_profiles: [profile],
+    members: [{ id: memberId, profile_id: profile.id, profile_image_path: fixedPath, full_name: 'Budi', status: 'aktif' }],
+  }, {
+    updateAdminMember: async (values) => {
+      calls.push(['update', values]);
+      return { data: { id: memberId }, error: null };
+    },
+    uploadMemberProfileImage: async (id, blob) => {
+      calls.push(['upload', id, blob]);
+      return { data: { path: fixedPath }, error: null };
+    },
+    updateAdminMemberProfileImage: async (id, path) => {
+      calls.push(['persist', id, path]);
+      return { data: { id }, error: null };
+    },
+  });
+  await harness.ready;
+  assert.equal(openAdminModal('members', profile.id), true);
+  const fileInput = { name: 'profile_image', value: 'portrait.jpg', files: [createMemberPhotoFixture('image/jpeg')] };
+  harness.form.querySelector = (selector) => selector === '[name="profile_image"]' ? fileInput : null;
+  harness.form.elements = [
+    { name: 'id', value: profile.id },
+    { name: 'nama_lengkap', value: 'Budi Updated' },
+  ];
+
+  await withMemberImageBrowser({ events: browserEvents }, async () => {
+    await harness.listeners.get('submit')({
+      preventDefault() {},
+      target: { closest: (selector) => selector === '[data-admin-form]' ? harness.form : null },
+    });
+  });
+
+  assert.deepEqual(browserEvents, ['decode:image/jpeg', 'encode:image/webp']);
+  assert.deepEqual(calls.map(([type]) => type), ['update', 'upload']);
+  assert.equal(calls[1][1], memberId);
+  assert.equal(calls[1][2].type, 'image/webp');
+});
+
+test('member edit with no image preserves photo state and conversion failure prevents updates', async () => {
+  const storage = createStorage();
+  const profile = { id: 'profile-preserve', role: 'member', full_name: 'Budi', account_status: 'aktif' };
+  const fixedPath = '00000000-0000-0000-0000-000000000102/profile.webp';
+  let updateCalls = 0;
+  let uploadCalls = 0;
+  let persistCalls = 0;
+  const harness = createModalHarness(storage, 'admin', {
+    user_profiles: [profile],
+    members: [{ id: '00000000-0000-0000-0000-000000000102', profile_id: profile.id, profile_image_path: fixedPath }],
+  }, {
+    updateAdminMember: async () => { updateCalls += 1; return { data: { id: profile.id }, error: null }; },
+    uploadMemberProfileImage: async () => { uploadCalls += 1; return { data: { path: fixedPath }, error: null }; },
+    updateAdminMemberProfileImage: async () => { persistCalls += 1; return { data: { id: profile.id }, error: null }; },
+  });
+  await harness.ready;
+  assert.equal(openAdminModal('members', profile.id), true);
+  harness.form.closest = (selector) => selector === '#admin-record-modal' ? harness.modal : null;
+  harness.form.querySelector = () => null;
+  harness.form.elements = [{ name: 'id', value: profile.id }, { name: 'nama_lengkap', value: 'Budi Updated' }];
+
+  await harness.listeners.get('submit')({
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-admin-form]' ? harness.form : null },
+  });
+  assert.equal(updateCalls, 1);
+  assert.equal(uploadCalls, 0);
+  assert.equal(persistCalls, 0);
+
+  updateCalls = 0;
+  harness.form.querySelector = () => ({ name: 'profile_image', value: 'bad.pdf', files: [createMemberPhotoFixture('application/pdf')] });
+  await harness.listeners.get('submit')({
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-admin-form]' ? harness.form : null },
+  });
+  assert.equal(updateCalls, 0);
+  assert.equal(uploadCalls, 0);
+  assert.equal(persistCalls, 0);
+});
+
+test('member edit reports saved fields and failed photo persistence distinctly', async () => {
+  const storage = createStorage();
+  const profile = { id: 'profile-partial', role: 'member', full_name: 'Budi', account_status: 'aktif' };
+  const memberId = '00000000-0000-0000-0000-000000000103';
+  const path = `${memberId}/profile.webp`;
+  const notice = { textContent: '' };
+  const harness = createModalHarness(storage, 'admin', {
+    user_profiles: [profile],
+  }, {
+    updateAdminMember: async () => ({ data: { id: memberId }, error: null }),
+    uploadMemberProfileImage: async () => ({ data: { path }, error: null }),
+    updateAdminMemberProfileImage: async () => ({ data: null, error: new Error('Path foto gagal disimpan.') }),
+  });
+  await harness.ready;
+  harness.document.querySelector = (selector) => {
+    if (selector === '#admin-record-modal') return harness.modal;
+    if (selector === '#admin-record-form') return harness.form;
+    return null;
+  };
+  harness.modal.querySelector = (selector) => ({
+    '[data-admin-modal-title]': harness.title,
+    '[data-admin-modal-fields]': harness.fields,
+    '[data-admin-notice]': notice,
+  })[selector] || null;
+  harness.form.closest = (selector) => selector === '#admin-record-modal' ? harness.modal : null;
+  assert.equal(openAdminModal('members', profile.id), true);
+  harness.form.querySelector = () => ({
+    name: 'profile_image',
+    value: 'portrait.png',
+    files: [createMemberPhotoFixture('image/png')],
+  });
+  harness.form.elements = [{ name: 'id', value: profile.id }, { name: 'nama_lengkap', value: 'Budi Updated' }];
+
+  await withMemberImageBrowser({}, async () => {
+    await harness.listeners.get('submit')({
+      preventDefault() {},
+      target: { closest: (selector) => selector === '[data-admin-form]' ? harness.form : null },
+    });
+  });
+
+  assert.match(notice.textContent, /Perubahan member berhasil disimpan, tetapi foto profil tidak tersimpan/);
 });
 
 test('dashboard keeps existing summary and adds the four operational counts', () => {
@@ -4378,6 +4563,29 @@ test('financial report print, DOC, and CSV exports include the statement and tot
 test('admin UI copy does not use em dash punctuation', () => {
   const source = fs.readFileSync(path.join(__dirname, '../assets/js/admin.js'), 'utf8');
   assert.doesNotMatch(source, /—/);
+});
+
+test('scanner assets are fresh and scanner help identifies each decoder', () => {
+  const dashboard = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  const source = fs.readFileSync(path.join(__dirname, '../assets/js/admin.js'), 'utf8');
+
+  assert.match(dashboard, /assets\/js\/admin\.js\?v=20261210-scanner-reliability/);
+  assert.match(dashboard, /assets\/js\/data-access\.js\?v=20261210-scanner-reliability/);
+  assert.doesNotMatch(dashboard, /(?:admin|data-access)\.js\?v=20261208-member-import/);
+  assert.match(dashboard, /jsqr@1\.4\.0\/dist\/jsQR\.min\.js/);
+
+  assert.match(source, /kamera.*jsQR/i);
+  assert.match(source, /unggah gambar QR.*Html5Qrcode/i);
+  assert.doesNotMatch(source, /menggunakan pustaka pemindai QR/i);
+
+  assert.match(source, /Pustaka jsQR tidak tersedia/);
+  assert.match(source, /Izin kamera ditolak/);
+  assert.match(source, /Pustaka html5-qrcode tidak tersedia.*unggah gambar QR/i);
+  assert.doesNotMatch(source, /Pustaka html5-qrcode tidak tersedia.*memakai kamera/i);
+
+  assert.match(source, /scanner\.scanFile\(file, true\)/);
+  assert.match(source, /data-scanner-hid-input/);
+  assert.match(source, /scanner USB/);
 });
 
 test('approved guest sales enter revenue reports while pending guest orders stay excluded', () => {

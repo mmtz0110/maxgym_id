@@ -21,6 +21,7 @@ const serviceCatalogMigrationPath = path.join(__dirname, '../../supabase/migrati
 const standaloneServiceOfferingsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261209000000_add_service_offerings_table.sql');
 const serviceProductsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210000000_service_products.sql');
 const memberProfileImagesMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210004000_member_profile_images.sql');
+const memberProfileImageUpdateMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210005000_member_profile_image_upsert.sql');
 const applicationTables = [
   'user_profiles',
   'gym_memberships',
@@ -76,7 +77,9 @@ test('member profile images use a private WebP bucket with authenticated staff-o
   const initialSchema = await readFile(migrationPath, 'utf8');
   const memberRegistryMigration = await readFile(unifiedMemberRegistryMigrationPath, 'utf8');
   const profileImagesMigration = await readFile(memberProfileImagesMigrationPath, 'utf8').catch(() => null);
+  const profileImageUpdateMigration = await readFile(memberProfileImageUpdateMigrationPath, 'utf8').catch(() => null);
   assert.ok(profileImagesMigration, 'member profile image migration must exist');
+  assert.ok(profileImageUpdateMigration, 'member profile image update migration must exist');
 
   const db = await createDatabase();
   try {
@@ -88,6 +91,7 @@ test('member profile images use a private WebP bucket with authenticated staff-o
     `);
     await db.exec(profileImagesMigration);
     await db.exec(profileImagesMigration);
+    await db.exec(profileImageUpdateMigration);
     await db.exec(`
       INSERT INTO auth.users (id) VALUES
         ('00000000-0000-0000-0000-000000000041'),
@@ -119,15 +123,18 @@ test('member profile images use a private WebP bucket with authenticated staff-o
       { policyname: 'member_profile_image_delete', cmd: 'DELETE' },
       { policyname: 'member_profile_image_insert', cmd: 'INSERT' },
       { policyname: 'member_profile_image_select', cmd: 'SELECT' },
+      { policyname: 'member_profile_image_update', cmd: 'UPDATE' },
     ]);
     assert.deepEqual(await db.query(`
       SELECT has_table_privilege('authenticated', 'storage.objects', 'INSERT') AS can_insert,
         has_table_privilege('authenticated', 'storage.objects', 'SELECT') AS can_select,
-        has_table_privilege('authenticated', 'storage.objects', 'DELETE') AS can_delete
+        has_table_privilege('authenticated', 'storage.objects', 'DELETE') AS can_delete,
+        has_table_privilege('authenticated', 'storage.objects', 'UPDATE') AS can_update
     `).then(({ rows }) => rows[0]), {
       can_insert: true,
       can_select: true,
       can_delete: true,
+      can_update: true,
     });
 
     for (const userId of [
@@ -150,6 +157,29 @@ test('member profile images use a private WebP bucket with authenticated staff-o
           db.query(
             `INSERT INTO storage.objects (bucket_id, name)
              VALUES ('profile_images', '00000000-0000-0000-0000-000000000040/not-profile.webp')`,
+          ),
+          /row-level security|policy/i,
+        );
+        await assert.rejects(
+          db.query(
+            `UPDATE storage.objects
+             SET name = '00000000-0000-0000-0000-000000000040/PROFILE.WEBP'
+             WHERE bucket_id = 'profile_images' AND name = $1`,
+            [path],
+          ),
+          /row-level security|policy/i,
+        );
+        await db.query(
+          `UPDATE storage.objects SET name = $1
+           WHERE bucket_id = 'profile_images' AND name = $1`,
+          [path],
+        );
+        await assert.rejects(
+          db.query(
+            `UPDATE storage.objects
+             SET name = '00000000-0000-0000-0000-000000000040/not-profile.webp'
+             WHERE bucket_id = 'profile_images' AND name = $1`,
+            [path],
           ),
           /row-level security|policy/i,
         );
