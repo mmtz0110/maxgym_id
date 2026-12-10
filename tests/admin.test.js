@@ -2,17 +2,16 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseMemberCsv } = require('../assets/js/member-import.js');
+require('../assets/js/admin-theme.js');
 const {
   resolveAdminDestination,
   loginAdmin,
   initAdminLogin,
-  buildMemberRecord,
   isValidAdminModule,
   switchAdminModule,
-  buildDummyAdminData,
   renderAdminModule,
   createEmployeeQrPayload,
-  refreshEmployeeQr,
   buildReceipt,
   printReceipt,
   normalizeAdminRole,
@@ -25,11 +24,49 @@ const {
   recordScanAction,
   openAdminModal,
   closeAdminModal,
-  getQrRecords,
-  generateQrForRecord,
-  downloadQrArchive,
   buildReport,
+  loadOptionalScript,
+  localDate,
+  deleteRejectedProductProof,
 } = require('../assets/js/admin.js');
+
+test.afterEach(() => {
+  delete global.MaxGymApp;
+  delete global.MaxGymData;
+});
+
+const ADMIN_TABLES = [
+  'user_profiles', 'members', 'employees', 'staff_accounts', 'employee_attendance', 'member_attendance',
+  'guard_attendance', 'products', 'service_offerings', 'service_sales', 'service_sale_items',
+  'sales', 'sale_items', 'service_transactions', 'expenses',
+  'payroll', 'gym_settings', 'qr_codes', 'payout_report_rows',
+];
+
+function createAdminWorkspace(overrides = {}) {
+  return Object.fromEntries(ADMIN_TABLES.map((table) => [table, overrides[table] || []]));
+}
+
+function createDataAccess(workspace, overrides = {}) {
+  return {
+    getAdminWorkspace: async () => ({ data: workspace, error: null }),
+    insertAdminRecord: async (table, values) => {
+      const record = { id: `${table}-${workspace[table].length + 1}`, ...values };
+      workspace[table].push(record);
+      return { data: record, error: null };
+    },
+    updateAdminRecord: async (table, id, values) => {
+      const index = workspace[table].findIndex((record) => record.id === id);
+      if (index < 0) return { data: null, error: new Error('Data tidak ditemukan.') };
+      workspace[table][index] = { ...workspace[table][index], ...values };
+      return { data: workspace[table][index], error: null };
+    },
+    deleteAdminRecord: async (table, id) => {
+      workspace[table] = workspace[table].filter((record) => record.id !== id);
+      return { data: null, error: null };
+    },
+    ...overrides,
+  };
+}
 
 function registerHarnessListener(listeners, type, listener) {
   const previous = listeners.get(type);
@@ -52,28 +89,310 @@ function createStorage() {
 
 function createAdminHarness(storage, documentOptions = {}) {
   const listeners = new Map();
+  const workspace = createAdminWorkspace(documentOptions.workspace);
+  const dataAccess = documentOptions.dataAccess || createDataAccess(workspace);
+  global.MaxGymData = dataAccess;
+  const documentElement = documentOptions.documentElement || {
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+  };
+  const themeToggle = documentOptions.themeToggle || null;
+  const initialModule = documentOptions.initialModule || 'dashboard';
+  const panelContents = documentOptions.panelContents || {};
+  const panels = Object.fromEntries(Object.entries(panelContents).map(([moduleId]) => [moduleId, {
+    dataset: { adminModulePanel: moduleId },
+    hidden: moduleId !== initialModule,
+  }]));
   const main = {
     dataset: {},
     addEventListener: (type, listener) => registerHarnessListener(listeners, type, listener),
     querySelector: () => null,
   };
   const document = {
-    body: { dataset: { page: 'admin-dashboard' } },
-    querySelector: (selector) => selector === '#admin-main' ? main : null,
-    querySelectorAll: () => [],
+    body: { dataset: { page: 'admin-dashboard' }, ...(documentOptions.body || {}) },
+    documentElement,
+    querySelector(selector) {
+      if (selector === '#admin-main') return main;
+      if (selector === '[data-admin-theme-toggle]') return themeToggle;
+      if (selector === '#create-member-form') return documentOptions.createMemberForm || null;
+      if (selector === '#cashier-receipt-modal') return documentOptions.cashierReceiptModal || null;
+      if (selector === '#qr-viewer-modal') return documentOptions.qrViewerModal || null;
+      if (selector === '[data-admin-module-panel]:not([hidden])') {
+        return Object.values(panels).find((panel) => !panel.hidden) || null;
+      }
+      const contentMatch = selector.match(/^\[data-admin-module-panel="([^"]+)"\] \[data-admin-content\]$/);
+      if (contentMatch) return panelContents[contentMatch[1]] || null;
+      const nestedContentMatch = selector.match(/^\[data-admin-module-panel="([^"]+)"\] \[data-admin-content\] (.+)$/);
+      return nestedContentMatch
+        ? panelContents[nestedContentMatch[1]]?.querySelector?.(nestedContentMatch[2]) || null
+        : null;
+    },
+    querySelectorAll: (selector) => {
+      if (selector === '[data-admin-module-panel]') return Object.values(panels);
+      if (selector === '[data-admin-logout]') return documentOptions.logoutButton ? [documentOptions.logoutButton] : [];
+      return [];
+    },
     createElement: documentOptions.createElement || (() => ({ click() {} })),
   };
   const app = {
     getSession: () => ({ role: Object.prototype.hasOwnProperty.call(documentOptions, 'role') ? documentOptions.role : 'admin', id_user: 'USR-004' }),
     guardAdminRoute: () => null,
+    ...documentOptions.app,
   };
 
-  require('../assets/js/admin.js').initAdminShell({ document, storage, app });
-  return { listeners, main, document };
+  const ready = require('../assets/js/admin.js').initAdminShell({
+    document,
+    storage,
+    app,
+    location: documentOptions.location,
+  });
+  return { listeners, main, document, ready, workspace, dataAccess, themeToggle };
 }
 
-function createModalHarness(storage, role = 'admin') {
+function createThemeToggle() {
+  return {
+    attributes: {},
+    addEventListener(type, listener) {
+      if (type === 'click') this.clickListener = listener;
+    },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+    click() { return this.clickListener?.(); },
+  };
+}
+
+test('admin theme defaults to light and persists selected theme', async () => {
+  const storage = createStorage();
+  const themeToggle = createThemeToggle();
+  const { document, ready } = createAdminHarness(storage, { themeToggle });
+
+  await ready;
+  assert.equal(document.documentElement.getAttribute('data-admin-theme'), 'light');
+  assert.equal(themeToggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(themeToggle.getAttribute('aria-label'), 'Ganti tema');
+
+  await themeToggle.click();
+  assert.equal(document.documentElement.getAttribute('data-admin-theme'), 'dark');
+  assert.equal(themeToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(storage.getItem('maxgym:admin-theme'), 'dark');
+});
+
+test('invalid stored admin theme falls back to light', async () => {
+  const storage = createStorage();
+  storage.setItem('maxgym:admin-theme', 'sepia');
+  const themeToggle = createThemeToggle();
+  const { document, ready } = createAdminHarness(storage, { themeToggle });
+
+  await ready;
+  assert.equal(document.documentElement.getAttribute('data-admin-theme'), 'light');
+  assert.equal(themeToggle.getAttribute('aria-pressed'), 'false');
+});
+
+function createScannerPanel() {
+  const input = {
+    value: '',
+    focused: false,
+    focus() { this.focused = true; },
+  };
+  const nodes = {
+    '[data-scanner-identity]': { hidden: true },
+    '[data-scanner-empty]': { hidden: false, textContent: '' },
+    '[data-scanner-name]': { textContent: '' },
+    '[data-scanner-category]': { textContent: '' },
+    '[data-scanner-record-id]': { textContent: '' },
+    '[data-scanner-status]': { textContent: '' },
+    '[data-scanner-feedback]': {
+      textContent: '',
+      classList: { toggle(name, active) { this[name] = active; } },
+    },
+    '[data-scanner-camera-select]': { value: 'camera-1' },
+    '[data-action="scanner-start"]': { disabled: false },
+    '[data-action="scanner-stop"]': { disabled: true },
+    '[data-scanner-hid-input]': input,
+  };
+  const content = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelector: (selector) => nodes[selector] || null,
+    querySelectorAll: () => [],
+    closest: (selector) => selector === '[data-admin-content]' ? content : null,
+  };
+  return { content, input, nodes };
+}
+
+test('admin shows a skeleton while Supabase is pending and only renders the active module', async () => {
+  let markRequestStarted;
+  let finishRequest;
+  const requestStarted = new Promise((resolve) => { markRequestStarted = resolve; });
+  const request = new Promise((resolve) => { finishRequest = resolve; });
+  const createPanelContent = () => {
+    const attributes = {};
+    return {
+      innerHTML: '',
+      classList: { add() {}, remove() {} },
+      setAttribute(name, value) { attributes[name] = value; },
+      getAttribute(name) { return attributes[name] ?? null; },
+      removeAttribute(name) { delete attributes[name]; },
+    };
+  };
+  const panelContents = { dashboard: createPanelContent(), members: createPanelContent() };
+  const dataAccess = createDataAccess(createAdminWorkspace(), {
+    getAdminWorkspace: () => {
+      markRequestStarted();
+      return request;
+    },
+  });
+  const harness = createAdminHarness(createStorage(), { dataAccess, panelContents });
+
+  await requestStarted;
+  assert.match(panelContents.dashboard.innerHTML, /admin-skeleton/);
+  assert.equal(panelContents.dashboard.getAttribute?.('aria-busy'), 'true');
+
+  finishRequest({ data: harness.workspace, error: null });
+  await harness.ready;
+  assert.doesNotMatch(panelContents.dashboard.innerHTML, /admin-skeleton/);
+  assert.equal(panelContents.members.innerHTML, '');
+});
+
+test('admin save disables repeated submits until Supabase confirms the mutation', async () => {
+  let finishInsert;
+  let insertCalls = 0;
+  const insertRequest = new Promise((resolve) => { finishInsert = resolve; });
+  const dataAccess = createDataAccess(createAdminWorkspace(), {
+    insertAdminRecord: () => {
+      insertCalls += 1;
+      return insertRequest;
+    },
+    getAdminWorkspace: async () => ({ data: createAdminWorkspace(), error: null }),
+  });
+  const harness = createAdminHarness(createStorage(), { dataAccess });
+  await harness.ready;
+  const submitButton = { disabled: false, textContent: 'Simpan' };
+  const form = {
+    dataset: { adminForm: 'products' },
+    elements: [
+      { name: 'name', value: 'Air mineral' },
+      { name: 'category', value: 'Minuman' },
+      { name: 'price', value: '5000' },
+      { name: 'stock', value: '4' },
+      { name: 'status', value: 'Aktif' },
+    ],
+    querySelector: () => submitButton,
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const submit = () => harness.listeners.get('submit')({
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-admin-form]' ? form : null },
+  });
+
+  const firstSubmit = submit();
+  const duplicateSubmit = submit();
+  assert.equal(insertCalls, 1);
+  assert.equal(submitButton.disabled, true);
+  assert.equal(submitButton.textContent, 'Menyimpan...');
+
+  finishInsert({ data: { id: 'product-id' }, error: null });
+  await Promise.all([firstSubmit, duplicateSubmit]);
+  assert.equal(submitButton.disabled, false);
+  assert.equal(submitButton.textContent, 'Simpan');
+});
+
+test('expense and payroll inserts record the active admin as created_by', async () => {
+  const workspace = createAdminWorkspace({
+    employees: [{ id: 'EMP-1', full_name: 'Sari', job_title: 'Pelatih', status: 'Aktif' }],
+  });
+  const harness = createAdminHarness(createStorage(), { workspace });
+  await harness.ready;
+  const submitRecord = async (moduleId, elements) => {
+    const form = {
+      dataset: { adminForm: moduleId },
+      elements,
+      querySelector: () => null,
+      setAttribute() {},
+      removeAttribute() {},
+    };
+    await harness.listeners.get('submit')({
+      preventDefault() {},
+      target: { closest: (selector) => selector === '[data-admin-form]' ? form : null },
+    });
+  };
+
+  await submitRecord('expenses', [
+    { name: 'date', value: '2026-12-10' }, { name: 'category', value: 'Operasional' },
+    { name: 'description', value: 'Listrik' }, { name: 'amount', value: '50000' },
+    { name: 'method', value: 'Tunai' },
+  ]);
+  await submitRecord('payroll', [
+    { name: 'employeeId', value: 'EMP-1' }, { name: 'period', value: '2026-12' },
+    { name: 'base', value: '1000000' }, { name: 'bonus', value: '0' },
+    { name: 'status', value: 'Belum dibayar' },
+  ]);
+
+  assert.equal(workspace.expenses[0].created_by, 'USR-004');
+  assert.equal(workspace.payroll[0].created_by, 'USR-004');
+});
+
+test('admin table filtering waits for a pause in typing', async () => {
+  const harness = createAdminHarness(createStorage());
+  await harness.ready;
+  const row = { dataset: { search: 'member baru' }, hidden: true };
+  const search = { value: 'member' };
+  const container = {
+    querySelector: (selector) => selector === '[data-table-search]' ? search : null,
+    querySelectorAll: (selector) => selector === '[data-record-row]' ? [row] : [],
+  };
+  const input = {
+    matches: () => true,
+    closest: () => container,
+  };
+  const onInput = harness.listeners.get('input');
+
+  onInput({ target: input });
+  assert.equal(row.hidden, true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(row.hidden, false);
+});
+
+test('optional admin scripts load on demand, share in-flight requests, and retry after failure', async () => {
+  const scripts = [];
+  const document = {
+    createElement: () => ({ remove() { this.removed = true; } }),
+    head: { appendChild: (script) => scripts.push(script) },
+  };
+  const previousZip = global.JSZip;
+  delete global.JSZip;
+  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  const loginHtml = fs.readFileSync(path.join(__dirname, '../admin/index.html'), 'utf8');
+
+  try {
+    assert.doesNotMatch(dashboardHtml, /<script[^>]+(?:html5-qrcode|qrcodejs|jszip)/i);
+    assert.doesNotMatch(loginHtml, /<script[^>]+(?:html5-qrcode|qrcodejs|jszip)/i);
+    const firstRequest = loadOptionalScript('jszip', { document });
+    const sharedRequest = loadOptionalScript('jszip', { document });
+    assert.equal(scripts.length, 1);
+    scripts[0].onerror();
+    await assert.rejects(firstRequest, /tidak tersedia/i);
+    await assert.rejects(sharedRequest, /tidak tersedia/i);
+
+    const retry = loadOptionalScript('jszip', { document });
+    assert.equal(scripts.length, 2);
+    global.JSZip = function JSZip() {};
+    scripts[1].onload();
+    assert.equal(await retry, global.JSZip);
+  } finally {
+    if (previousZip === undefined) delete global.JSZip;
+    else global.JSZip = previousZip;
+  }
+});
+
+function createModalHarness(storage, role = 'admin', workspaceOverrides = {}, dataAccessOverrides = {}) {
   const listeners = new Map();
+  const formListeners = new Map();
+  const workspace = createAdminWorkspace(workspaceOverrides);
+  const dataAccess = createDataAccess(workspace, dataAccessOverrides);
+  global.MaxGymData = dataAccess;
   const main = {
     dataset: {},
     addEventListener: (type, listener) => registerHarnessListener(listeners, type, listener),
@@ -98,7 +417,7 @@ function createModalHarness(storage, role = 'admin') {
     elements: [],
     reset() { this.wasReset = true; },
     querySelector: () => null,
-    addEventListener() {},
+    addEventListener: (type, listener) => formListeners.set(type, listener),
   };
   const document = {
     body: { dataset: { page: 'admin-dashboard' } },
@@ -116,9 +435,178 @@ function createModalHarness(storage, role = 'admin') {
     getSession: () => ({ role, id_user: 'USR-004' }),
     guardAdminRoute: () => null,
   };
-  require('../assets/js/admin.js').initAdminShell({ document, storage, app });
-  return { listeners, main, document, modal, form, title, fields, modalListeners, focusable };
+  const ready = require('../assets/js/admin.js').initAdminShell({ document, storage, app });
+  return { listeners, main, document, modal, form, title, fields, modalListeners, focusable, formListeners, ready, workspace, dataAccess };
 }
+
+function makeAdminData(overrides = {}) {
+  return {
+    users: [], employees: [], staff: [], employeeAttendance: [], memberAttendance: [],
+    guardAttendance: [], products: [], serviceOfferings: [], expenses: [], payroll: [], serviceTransactions: [],
+    serviceSales: [], sales: [], transactions: [], qrRecords: [], reportRows: [], settings: {},
+    ...overrides,
+  };
+}
+
+function createCameraEnumerationHarness(cameras) {
+  const options = [];
+  const select = {
+    value: '',
+    disabled: true,
+    replaceChildren() { options.length = 0; this.value = ''; },
+    appendChild(option) {
+      options.push(option);
+      if (!this.value) this.value = option.value;
+    },
+  };
+  const startButton = { disabled: true };
+  const feedback = {
+    textContent: '',
+    classList: { toggle(name, active) { this[name] = active; } },
+  };
+  const cameraPreview = {
+    classList: { toggle(name, active) { this[name] = active; } },
+  };
+  const content = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    ownerDocument: { createElement: () => ({ value: '', textContent: '' }) },
+    querySelector(selector) {
+      return {
+        '[data-scanner-camera-select]': select,
+        '[data-action="scanner-start"]': startButton,
+        '[data-scanner-feedback]': feedback,
+        '#admin-scanner-camera': cameraPreview,
+      }[selector] || null;
+    },
+    querySelectorAll: () => [],
+    closest: (selector) => selector === '[data-admin-content]' ? content : null,
+  };
+  const mirrorCheckbox = {
+    checked: false,
+    matches: (selector) => selector === '[data-scanner-mirror]',
+    closest: (selector) => selector === '[data-admin-content]' ? content : null,
+  };
+  const previousScanner = global.Html5Qrcode;
+  class ScannerStub {}
+  ScannerStub.getCameras = async () => cameras;
+  global.Html5Qrcode = ScannerStub;
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    panelContents: { scanner: content },
+    role: 'super_admin',
+  });
+  return {
+    ...harness,
+    content,
+    options,
+    select,
+    startButton,
+    feedback,
+    cameraPreview,
+    mirrorCheckbox,
+    restoreScanner() {
+      if (previousScanner === undefined) delete global.Html5Qrcode;
+      else global.Html5Qrcode = previousScanner;
+    },
+  };
+}
+
+function scannerActionTarget(fixture, action) {
+  const target = { dataset: { action, module: 'scanner' } };
+  target.closest = (selector) => {
+    if (selector === '[data-action], [data-go-module]') return target;
+    if (selector === '[data-admin-content]') return fixture.content;
+    return null;
+  };
+  target.matches = () => false;
+  return target;
+}
+
+test('member CSV parser handles BOM, quoted fields, escaped quotes, and credential pairs', () => {
+  const parsed = parseMemberCsv('\ufeffnama_lengkap,no_telepon,tanggal_lahir,tempat_lahir,jenis_kelamin,email,password,alamat\r\n'
+    + '"Sari, ""Dewi""",081200000001,1995-02-03,,,,,"Jalan A, Kota B"\r\n'
+    + 'Budi,081200000002,1990-04-05,,,budi@example.test,member123,\r\n'
+    + 'Citra,081200000003,1992-06-07,,,citra@example.test," member123 ",');
+
+  assert.deepEqual(parsed, {
+    rows: [
+      {
+        rowNumber: 2,
+        nama_lengkap: 'Sari, "Dewi"',
+        no_telepon: '081200000001',
+        tanggal_lahir: '1995-02-03',
+        tempat_lahir: '',
+        jenis_kelamin: '',
+        email: '',
+        password: '',
+        alamat: 'Jalan A, Kota B',
+      },
+      {
+        rowNumber: 3,
+        nama_lengkap: 'Budi',
+        no_telepon: '081200000002',
+        tanggal_lahir: '1990-04-05',
+        tempat_lahir: '',
+        jenis_kelamin: '',
+        email: 'budi@example.test',
+        password: 'member123',
+        alamat: '',
+      },
+      {
+        rowNumber: 4,
+        nama_lengkap: 'Citra',
+        no_telepon: '081200000003',
+        tanggal_lahir: '1992-06-07',
+        tempat_lahir: '',
+        jenis_kelamin: '',
+        email: 'citra@example.test',
+        password: ' member123 ',
+        alamat: '',
+      },
+    ],
+    errors: [],
+  });
+});
+
+test('member CSV parser returns row-specific validation errors without importing invalid rows', () => {
+  const parsed = parseMemberCsv('nama_lengkap,no_telepon,tanggal_lahir,email,password\n'
+    + 'Member Tanpa Telepon,,1991-04-05,,\n'
+    + 'Email Sepihak,081200000003,1992-05-06,member@example.test,\n'
+    + 'Tanggal Salah,081200000004,2026-02-30,,');
+
+  assert.deepEqual(parsed.rows, []);
+  assert.deepEqual(parsed.errors.map(({ rowNumber }) => rowNumber), [2, 3, 4]);
+  assert.match(parsed.errors[0].error, /nama, telepon, dan tanggal lahir/i);
+  assert.match(parsed.errors[1].error, /email dan password harus diisi bersama/i);
+  assert.match(parsed.errors[2].error, /tanggal lahir/i);
+});
+
+test('member module previews CSV imports and gives every member a QR creation or retry action', () => {
+  const html = renderAdminModule('members', {
+    role: 'kasir',
+    data: makeAdminData({
+      users: [
+        {
+          id_user: 'MEM-1', role: 'member', nama_lengkap: 'Budi', email: 'budi@example.test',
+          no_telepon: '081200000001', status_akun: 'aktif', memberType: 'account',
+        },
+        {
+          id_user: 'MEM-2', role: 'member', nama_lengkap: 'Sari', email: '',
+          no_telepon: '081200000002', status_akun: 'aktif', memberType: 'operational',
+        },
+      ],
+      qrRecords: [{ id: 'QR-1', categoryKey: 'member', recordId: 'MEM-1', payload: 'MAXGYM:member:MEM-1' }],
+    }),
+  });
+
+  assert.match(html, /data-member-import-form/);
+  assert.match(html, /data-member-import-file/);
+  assert.match(html, /Unduh contoh CSV/);
+  assert.match(html, /data-action="show-qr-record" data-module="members" data-id="MEM-1">Tampilkan QR/);
+  assert.match(html, /data-action="show-qr-record" data-module="members" data-id="MEM-2">Buat\/Tampilkan QR/);
+  assert.doesNotMatch(html, /name="password"/);
+});
 
 test('record module forms are hidden until add action', () => {
   const storage = createStorage();
@@ -129,6 +617,7 @@ test('record module forms are hidden until add action', () => {
     assert.match(html, new RegExp(`data-action="open-admin-modal" data-module="${moduleId}"`), moduleId);
     assert.doesNotMatch(html, /<form[^>]*data-admin-form=/, moduleId);
   });
+
   assert.match(renderAdminModule('employee-attendance', { storage }), /data-action="open-employee-attendance"/);
   assert.match(renderAdminModule('member-attendance', { storage }), /data-action="open-member-attendance"/);
   assert.match(renderAdminModule('cashier', { storage }), /Keranjang dan pembayaran/);
@@ -137,16 +626,570 @@ test('record module forms are hidden until add action', () => {
   assert.doesNotMatch(settingsHtml, /data-action="open-admin-modal"/);
 });
 
-test('edit action opens modal with selected record', () => {
+test('Data Produk lists service products and offers a popup instead of an inline service form', () => {
+  const data = makeAdminData({
+    products: [
+      { id: 'product-1', name: 'Air mineral', category: 'F&B', price: 5000, stock: 8, status: 'Aktif', productType: 'product' },
+      {
+        id: 'service-1', name: 'Gym 30 Hari', category: 'Layanan Gym', price: 250000, stock: 0,
+        status: 'Aktif', productType: 'service', serviceKind: 'gym_activation',
+        durationValue: 30, durationUnit: 'days', gymBonusMonths: 0,
+      },
+    ],
+  });
+  const productsHtml = renderAdminModule('products', { storage: createStorage(), data, role: 'super_admin' });
+
+  assert.match(productsHtml, /data-action="open-admin-modal" data-module="products" data-product-type="service">Tambah Layanan Gym/);
+  assert.match(productsHtml, /Gym 30 Hari/);
+  assert.match(productsHtml, /Layanan Gym/);
+  assert.doesNotMatch(productsHtml, /data-service-offering-form/);
+});
+
+test('service cashier transactions appear in transaction history and reports', () => {
+  const data = makeAdminData({
+    users: [{ id_user: 'member-1', nama_lengkap: 'Member Satu', role: 'member' }],
+    serviceTransactions: [{
+      id_transaksi: 'linked-transaction-1', kode_transaksi: 'LEGACY-001', id_user: 'member-1',
+      jenis_transaksi: 'gym_baru', total_bayar: 250000, status: 'disetujui',
+      tgl_transaksi: '2026-12-08T10:00:00Z',
+    }],
+    serviceSales: [{
+      id: 'service-sale-1', code: 'SVC-001', memberId: 'member-1', customer: 'Member Satu',
+      cashierId: 'staff-1', method: 'qris', total: 250000, status: 'Selesai',
+      date: '2026-12-08T10:00:00Z',
+      items: [{ name: 'Gym 30 Hari', quantity: 1, subtotal: 250000, serviceTransactionId: 'linked-transaction-1' }],
+    }],
+    sales: [{
+      id: 'product-sale-1', code: 'POS-001', customer: 'Pembeli umum', method: 'kartu',
+      total: 5000, status: 'Selesai', cashierId: 'staff-1', date: '2026-12-08T11:00:00Z',
+      items: [{ name: 'Air mineral', quantity: 1, subtotal: 5000 }],
+    }],
+  });
+  const transactionsHtml = renderAdminModule('transactions', { data, storage: createStorage(), role: 'super_admin' });
+  const report = buildReport('transaksi', { date: '2026-12-08' }, data);
+
+  assert.match(transactionsHtml, /SVC-001/);
+  assert.match(transactionsHtml, /Gym 30 Hari/);
+  assert.match(transactionsHtml, /QRIS/);
+  assert.match(transactionsHtml, /Kartu debit/);
+  assert.equal(report.rows.length, 2);
+  const serviceRow = report.rows.find((row) => row[0] === 'SVC-001');
+  const productRow = report.rows.find((row) => row[0] === 'POS-001');
+  assert.match(serviceRow[1], /QRIS/);
+  assert.equal(serviceRow[4], 'Gym 30 Hari');
+  assert.match(productRow[1], /Kartu debit/);
+  assert.equal(productRow[4], 'Air mineral');
+});
+
+test('cashier routes service products by product ID and keeps stock-based F&B checkout separate', async () => {
+  const calls = [];
+  const workspace = createAdminWorkspace({
+    user_profiles: [{ id: 'member-1', role: 'member', full_name: 'Member Satu', account_status: 'aktif' }],
+    products: [
+      { id: 'product-1', name: 'Air mineral', category: 'F&B', unit_price: 5000, stock: 5, status: 'Aktif', product_type: 'product' },
+      { id: 'out-of-stock', name: 'Stok habis', category: 'F&B', unit_price: 7000, stock: 0, status: 'Aktif', product_type: 'product' },
+      {
+        id: 'offering-1', name: 'Gym 30 Hari', category: 'Layanan Gym', unit_price: 250000, stock: 0,
+        status: 'Aktif', product_type: 'service', service_kind: 'gym_activation',
+        duration_value: 30, duration_unit: 'days', gym_bonus_months: 0,
+      },
+      {
+        id: 'inactive-service', name: 'PT Nonaktif', category: 'Layanan Gym', unit_price: 300000, stock: 0,
+        status: 'Nonaktif', product_type: 'service', service_kind: 'pt',
+        duration_value: 1, duration_unit: 'months', gym_bonus_months: 0,
+      },
+    ],
+  });
+  const notice = { textContent: '' };
+  const memberSelect = { value: '' };
+  const methodSelect = { value: 'qris' };
+  const receiptPreview = { innerHTML: '' };
+  const receiptModal = {
+    dataset: {},
+    attributes: {},
+    style: {},
+    classList: { add(name) { this[name] = true; }, remove(name) { this[name] = false; } },
+    querySelector(selector) { return selector === '[data-cashier-receipt-preview]' ? receiptPreview : null; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  };
+  const panel = {
+    innerHTML: '',
+    querySelector(selector) {
+      if (selector === '[data-admin-notice]') return notice;
+      if (selector === '[data-cashier-member]') return memberSelect;
+      if (selector === '[data-cashier-method]') return methodSelect;
+      return null;
+    },
+  };
+  const dataAccess = createDataAccess(workspace, {
+    checkoutServiceOfferings: async (input) => {
+      calls.push(input);
+      workspace.service_sales.push({
+        id: 'service-sale-1', code: 'SVC-001', member_id: input.memberId, cashier_id: 'staff-1',
+        payment_method: input.paymentMethod, total_amount: 250000, status: 'Selesai',
+        created_at: '2026-12-08T10:00:00Z',
+      });
+      workspace.service_sale_items.push({
+        service_sale_id: 'service-sale-1', product_id: 'offering-1', offering_name: 'Gym 30 Hari',
+        kind: 'gym_activation', unit_price: 250000, quantity: 1, subtotal: 250000,
+      });
+      return { data: { service_sale_id: 'service-sale-1', code: 'SVC-001', total_amount: 250000 }, error: null };
+    },
+  });
+  const harness = createAdminHarness(createStorage(), {
+    role: 'super_admin',
+    initialModule: 'cashier',
+    panelContents: { cashier: panel },
+    cashierReceiptModal: receiptModal,
+    dataAccess,
+  });
+  const click = async (action, id, cartKey) => {
+    const target = {
+      dataset: { action, id, cartKey },
+      closest(selector) {
+        if (selector === '[data-action], [data-go-module]') return this;
+        if (selector === '[data-admin-content]') return panel;
+        return null;
+      },
+    };
+    await harness.listeners.get('click')({ target });
+  };
+  const filter = async (cashierFilter) => {
+    const target = {
+      dataset: { cashierFilter },
+      matches: (selector) => selector === '[data-cashier-filter]',
+      closest(selector) {
+        if (selector === '[data-cashier-filter]') return this;
+        if (selector === '[data-admin-content]') return panel;
+        return null;
+      },
+    };
+    await harness.listeners.get('click')({ target });
+  };
+
+  await harness.ready;
+  await filter('services');
+  assert.match(panel.innerHTML, /Gym 30 Hari/);
+  assert.match(panel.innerHTML, /Layanan Gym \/ PT/);
+  assert.doesNotMatch(panel.innerHTML, /Air mineral/);
+  assert.doesNotMatch(panel.innerHTML, /Stok habis|PT Nonaktif|Stok 0/);
+  await filter('products');
+  assert.match(panel.innerHTML, /Air mineral/);
+  assert.doesNotMatch(panel.innerHTML, /Gym 30 Hari/);
+  assert.doesNotMatch(panel.innerHTML, /Stok habis/);
+  await filter('all');
+  await click('service-cart-add', 'offering-1');
+  await click('checkout');
+  assert.equal(calls.length, 0);
+  assert.match(notice.textContent, /Pilih member/);
+
+  memberSelect.value = 'member-1';
+  await click('checkout');
+  assert.deepEqual(calls, [{
+    items: [{ productId: 'offering-1', quantity: 1 }],
+    memberId: 'member-1',
+    paymentMethod: 'qris',
+  }]);
+  assert.match(notice.textContent, /SVC-001/);
+  assert.equal(receiptModal.dataset.transactionId, 'service-sale-1');
+  assert.match(receiptPreview.innerHTML, /SVC-001/);
+  assert.match(receiptPreview.innerHTML, /Gym 30 Hari/);
+  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  assert.match(dashboardHtml, /data-action="print-cashier-receipt"/);
+
+  await click('cart-add', 'product-1');
+  assert.match(panel.innerHTML, /<th>No\.<\/th>/);
+  assert.match(panel.innerHTML, /<td data-label="No\.">1<\/td>/);
+  await click('service-cart-add', 'offering-1');
+  assert.match(notice.textContent, /tidak dapat dicampur/i);
+  assert.match(panel.innerHTML, /Air mineral/);
+  await click('cart-remove', 'product-1', 'product:product-1');
+});
+
+test('admin maps service products and service cashier sales from the Supabase workspace', async () => {
+  const serviceSaleDate = `${localDate()}T10:00:00+07:00`;
+  const harness = createAdminHarness(createStorage(), {
+    role: 'super_admin',
+    initialModule: 'products',
+    workspace: {
+      user_profiles: [{ id: 'member-1', role: 'member', full_name: 'Member Satu', account_status: 'aktif' }],
+      products: [{
+        id: 'offering-1', name: 'Gym 30 Hari', category: 'Layanan Gym', unit_price: 250000,
+        stock: 0, status: 'Aktif', product_type: 'service', service_kind: 'gym_activation',
+        duration_value: 30, duration_unit: 'days', gym_bonus_months: 0,
+      }],
+      service_sales: [{
+        id: 'service-sale-1', code: 'SVC-001', member_id: 'member-1', cashier_id: 'staff-1',
+        payment_method: 'gesek_tunai', total_amount: 250000, status: 'Selesai', created_at: serviceSaleDate,
+      }],
+      service_sale_items: [{
+        service_sale_id: 'service-sale-1', offering_id: 'offering-1',
+        service_transaction_id: 'linked-transaction-1', offering_name: 'Gym 30 Hari',
+        kind: 'gym_activation', unit_price: 250000, quantity: 1, subtotal: 250000,
+      }],
+      service_transactions: [{
+        id: 'linked-transaction-1', code: 'LEGACY-001', member_id: 'member-1',
+        kind: 'gym_baru', duration_months: 1, total_amount: 250000, status: 'disetujui',
+        created_at: serviceSaleDate,
+      }],
+    },
+  });
+
+  await harness.ready;
+  const productsHtml = renderAdminModule('products', { role: 'super_admin' });
+  const cashierHtml = renderAdminModule('cashier', { role: 'super_admin' });
+  const dashboardHtml = renderAdminModule('dashboard', { role: 'super_admin' });
+  assert.match(productsHtml, /Gym 30 Hari/);
+  assert.doesNotMatch(productsHtml, /data-service-offering-form/);
+  assert.match(productsHtml, /Tambah Layanan Gym/);
+  assert.match(cashierHtml, /Gym 30 Hari/);
+  assert.match(dashboardHtml, /Pendapatan Tercatat<\/span><strong>Rp\s*250\.000/);
+  assert.doesNotMatch(dashboardHtml, /Pendapatan Tercatat<\/span><strong>Rp\s*500\.000/);
+  const html = renderAdminModule('transactions', { role: 'super_admin' });
+  assert.match(html, /SVC-001/);
+  assert.match(html, /Gesek Tunai/);
+  assert.doesNotMatch(html, /LEGACY-001/);
+});
+
+test('service popup creates a product row and reopens it with saved values for editing', async () => {
+  let workspace;
+  const harness = createModalHarness(createStorage(), 'admin', {}, {
+    createServiceProduct: async (input) => {
+      const record = {
+        id: 'service-1',
+        name: input.name,
+        category: 'Layanan Gym',
+        unit_price: input.price,
+        stock: 0,
+        status: input.isActive ? 'Aktif' : 'Nonaktif',
+        product_type: 'service',
+        service_kind: input.kind,
+        description: input.description,
+        member_effect: input.memberEffect,
+        duration_value: input.durationValue,
+        duration_unit: input.durationUnit,
+        gym_bonus_months: input.gymBonusMonths,
+      };
+      workspace.products.push(record);
+      return { data: record, error: null };
+    },
+    updateServiceProduct: async (id, input) => {
+      const record = workspace.products.find((product) => product.id === id);
+      Object.assign(record, {
+        name: input.name,
+        unit_price: input.price,
+        status: input.isActive ? 'Aktif' : 'Nonaktif',
+        service_kind: input.kind,
+        description: input.description,
+        member_effect: input.memberEffect,
+        duration_value: input.durationValue,
+        duration_unit: input.durationUnit,
+        gym_bonus_months: input.gymBonusMonths,
+      });
+      return { data: record, error: null };
+    },
+  });
+  workspace = harness.workspace;
+  const previousBootstrap = global.bootstrap;
+  global.bootstrap = {
+    Modal: {
+      getOrCreateInstance: () => ({
+        show: () => { harness.modal.shown = true; },
+        hide: () => { harness.modal.shown = false; },
+      }),
+    },
+  };
+
+  try {
+    await harness.ready;
+    const trigger = {
+      dataset: { action: 'open-admin-modal', module: 'products', productType: 'service' },
+      closest(selector) {
+        return selector === '[data-action], [data-go-module]' ? this : null;
+      },
+    };
+    await harness.listeners.get('click')({ target: trigger });
+    assert.equal(harness.modal.shown, true);
+    assert.equal(harness.title.textContent, 'Tambah Layanan Gym');
+    assert.match(harness.fields.innerHTML, /name="kind"/);
+    assert.match(harness.fields.innerHTML, /name="durationValue"/);
+    assert.doesNotMatch(harness.fields.innerHTML, /name="stock"/);
+    harness.modalListeners.get('shown.bs.modal')();
+    harness.form.elements = [
+      { name: 'id', value: '' },
+      { name: 'productType', value: 'service' },
+      { name: 'name', value: 'Gym 30 Hari' },
+      { name: 'kind', value: 'gym_activation' },
+      { name: 'description', value: 'Akses gym' },
+      { name: 'memberEffect', value: 'Masa aktif gym' },
+      { name: 'price', value: '250000' },
+      { name: 'durationValue', value: '30' },
+      { name: 'durationUnit', value: 'days' },
+      { name: 'gymBonusMonths', value: '0' },
+      { name: 'status', value: 'Aktif' },
+    ];
+    harness.form.closest = (selector) => selector === '[data-admin-form]' ? harness.form : null;
+    await harness.listeners.get('submit')({ target: harness.form, preventDefault() {} });
+
+    assert.equal(workspace.products.length, 1);
+    assert.deepEqual({
+      category: workspace.products[0].category,
+      product_type: workspace.products[0].product_type,
+      stock: workspace.products[0].stock,
+      service_kind: workspace.products[0].service_kind,
+      duration_value: workspace.products[0].duration_value,
+    }, {
+      category: 'Layanan Gym',
+      product_type: 'service',
+      stock: 0,
+      service_kind: 'gym_activation',
+      duration_value: 30,
+    });
+
+    assert.equal(openAdminModal('products', 'service-1'), true);
+    assert.equal(harness.title.textContent, 'Ubah Layanan Gym');
+    assert.match(harness.fields.innerHTML, /name="name"[^>]*value="Gym 30 Hari"/);
+    assert.match(harness.fields.innerHTML, /name="durationValue"[^>]*value="30"/);
+    assert.doesNotMatch(harness.fields.innerHTML, /name="stock"/);
+  } finally {
+    if (previousBootstrap === undefined) delete global.bootstrap;
+    else global.bootstrap = previousBootstrap;
+  }
+});
+
+test('opening an admin module does not seed demo users or operational records', () => {
   const storage = createStorage();
-  storage.setItem('admin_products', JSON.stringify([
-    { id: 'PRD-EDIT', name: 'Handuk latihan', category: 'Perlengkapan', price: 35000, stock: 7, status: 'Aktif' },
-  ]));
-  const { modal, title, fields, modalListeners, focusable } = createModalHarness(storage);
+
+  renderAdminModule('products', { storage, role: 'super_admin' });
+
+  ['users', 'admin_employees', 'admin_employee_attendance', 'admin_products', 'admin_expenses', 'admin_payroll']
+    .forEach((key) => assert.equal(storage.getItem(key), null, `${key} should remain empty`));
+});
+
+test('admin module hydrates rows from the Supabase workspace', async () => {
+  const { ready } = createAdminHarness(createStorage(), {
+    workspace: {
+      employees: [{ id: 'employee-uuid', full_name: 'Andi', job_title: 'Pelatih', department: 'Operasional', phone: '0812', status: 'Aktif' }],
+    },
+  });
+  await ready;
+  const html = renderAdminModule('employees');
+  assert.match(html, /Andi/);
+  assert.match(html, /Pelatih/);
+});
+
+test('record tables show QR actions only for employees, members, and staff', () => {
+  const data = makeAdminData({
+    employees: [{ id: 'EMP-1', name: 'Sari' }],
+    users: [{ id_user: 'MEM-1', role: 'member', nama_lengkap: 'Budi' }],
+    staff: [{ id: 'PROFILE-1', staffAccountId: 'STAFF-1', name: 'Rina' }],
+  });
+  for (const moduleId of ['employees', 'members', 'staff']) {
+    assert.match(renderAdminModule(moduleId, { data, role: 'admin' }), /data-action="show-qr-record"/, moduleId);
+  }
+  for (const moduleId of ['products', 'expenses', 'payroll']) {
+    assert.doesNotMatch(renderAdminModule(moduleId, { data, role: 'admin' }), /data-action="show-qr-record"/, moduleId);
+  }
+  const qrData = makeAdminData({
+    users: [{ id_user: 'MEM-1', role: 'member', nama_lengkap: 'Budi' }],
+    qrRecords: [{
+      id: 'QR-1', categoryKey: 'member', recordId: 'MEM-1', name: 'Budi',
+      payload: 'MAXGYM:member:MEM-1',
+    }],
+  });
+  const qrHtml = renderAdminModule('qr', { data: qrData, role: 'admin' });
+  assert.match(qrHtml, /data-action="download-qr-image"/);
+  assert.match(qrHtml, /data-qr-payload="MAXGYM:member:MEM-1"/);
+});
+
+test('show QR creates one database QR per identity type and reuses it on repeat clicks', async () => {
+  const harness = createAdminHarness(createStorage(), {
+    workspace: {
+      employees: [{ id: 'EMP-1', full_name: 'Sari', status: 'Aktif' }],
+      user_profiles: [{ id: 'MEM-1', role: 'member', full_name: 'Budi', account_status: 'aktif' }],
+      staff_accounts: [{ id: 'STAFF-1', profile_id: 'PROFILE-1', full_name: 'Rina', staff_type: 'kasir', status: 'Aktif' }],
+    },
+  });
+  await harness.ready;
+  const notice = { textContent: '', querySelector: () => null };
+  const makeTarget = (module, id) => ({
+    dataset: { action: 'show-qr-record', module, id },
+    closest(selector) {
+      if (selector === '[data-action], [data-go-module]') return this;
+      if (selector === '[data-admin-content]') return notice;
+      return null;
+    },
+  });
+  const click = harness.listeners.get('click');
+  for (const [module, id] of [['employees', 'EMP-1'], ['members', 'MEM-1'], ['staff', 'PROFILE-1']]) {
+    await click({ target: makeTarget(module, id) });
+  }
+
+  assert.deepEqual(harness.workspace.qr_codes.map(({ category, employee_id, member_id, staff_account_id }) => ({
+    category, employee_id, member_id, staff_account_id,
+  })), [
+    { category: 'pegawai', employee_id: 'EMP-1', member_id: undefined, staff_account_id: undefined },
+    { category: 'member', employee_id: undefined, member_id: 'MEM-1', staff_account_id: undefined },
+    { category: 'penjaga', employee_id: undefined, member_id: undefined, staff_account_id: 'STAFF-1' },
+  ]);
+  for (const [module, id] of [['employees', 'EMP-1'], ['members', 'MEM-1'], ['staff', 'PROFILE-1']]) {
+    await click({ target: makeTarget(module, id) });
+  }
+  assert.equal(harness.workspace.qr_codes.length, 3);
+});
+
+test('cashier can generate a missing QR for an existing staff account', async () => {
+  const notice = { textContent: '', hidden: true, className: '' };
+  const panel = {
+    querySelector(selector) {
+      return selector === '[data-qr-category-notice]' ? notice : null;
+    },
+    closest(selector) {
+      return selector === '[data-admin-content]' ? panel : null;
+    },
+  };
+  const harness = createAdminHarness(createStorage(), {
+    role: 'kasir',
+    workspace: {
+      staff_accounts: [{
+        id: 'STAFF-1', profile_id: 'PROFILE-1', full_name: 'Kasir Satu',
+        staff_type: 'kasir', status: 'Aktif',
+      }],
+    },
+    panelContents: { qr: panel },
+  });
+  await harness.ready;
+
+  const target = {
+    dataset: { action: 'generate-qr-record', category: 'penjaga', id: 'STAFF-1' },
+    closest(selector) {
+      if (selector === '[data-action]') return this;
+      if (selector === '[data-admin-content]' || selector === '[data-qr-category]') return panel;
+      return null;
+    },
+  };
+  await harness.listeners.get('click')({ target });
+
+  assert.equal(harness.workspace.qr_codes.length, 1);
+  assert.equal(harness.workspace.qr_codes[0].category, 'penjaga');
+  assert.equal(harness.workspace.qr_codes[0].staff_account_id, 'STAFF-1');
+  assert.equal(notice.textContent, '');
+});
+
+test('new employee registration automatically creates its QR record', async () => {
+  const harness = createModalHarness(createStorage());
+  await harness.ready;
+  openAdminModal('employees');
+  harness.form.closest = (selector) => selector === '[data-admin-form]' ? harness.form : null;
+  harness.form.elements = [
+    { name: 'id', value: '' }, { name: 'name', value: 'Sari' }, { name: 'title', value: 'Pelatih' },
+    { name: 'department', value: 'Operasional' }, { name: 'phone', value: '0812' }, { name: 'status', value: 'Aktif' },
+  ];
+  await harness.listeners.get('submit')({ target: harness.form, preventDefault() {} });
+  assert.equal(harness.workspace.qr_codes.length, 1);
+  assert.equal(harness.workspace.qr_codes[0].category, 'pegawai');
+  assert.equal(harness.workspace.qr_codes[0].employee_id, 'employees-1');
+});
+
+test('new staff registration resolves the staff-account ID before creating its QR', async () => {
+  const harness = createModalHarness(createStorage());
+  harness.dataAccess.saveStaffAccount = async (payload) => {
+    harness.workspace.staff_accounts.push({
+      id: 'STAFF-NEW', profile_id: 'PROFILE-NEW', full_name: payload.full_name,
+      email: payload.email, staff_type: payload.role, status: payload.status,
+    });
+    return { data: { id: 'PROFILE-NEW' }, error: null };
+  };
+  await harness.ready;
+  openAdminModal('staff');
+  harness.form.closest = (selector) => selector === '[data-admin-form]' ? harness.form : null;
+  harness.form.elements = [
+    { name: 'id', value: '' }, { name: 'name', value: 'Rina' }, { name: 'email', value: 'rina@example.test' },
+    { name: 'role', value: 'kasir' }, { name: 'status', value: 'Aktif' }, { name: 'password', value: 'password123' },
+  ];
+  await harness.listeners.get('submit')({ target: harness.form, preventDefault() {} });
+  assert.equal(harness.workspace.qr_codes.length, 1);
+  assert.equal(harness.workspace.qr_codes[0].category, 'penjaga');
+  assert.equal(harness.workspace.qr_codes[0].staff_account_id, 'STAFF-NEW');
+});
+
+test('new cashier member registration automatically creates its QR', async () => {
+  const memberListeners = new Map();
+  const form = {
+    dataset: {},
+    elements: [{ name: 'nama_lengkap', value: 'Budi' }, { name: 'email', value: 'budi@example.test' }],
+    addEventListener(type, listener) { memberListeners.set(type, listener); },
+    reset() { this.wasReset = true; },
+  };
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+  });
+  harness.dataAccess.createAdminMember = async (values) => {
+    harness.workspace.members.push({
+      id: 'MEM-NEW', profile_id: null, member_number: 1, full_name: values.full_name,
+      email: values.email, status: 'aktif',
+    });
+    return { data: { id: 'MEM-NEW' }, error: null };
+  };
+  await harness.ready;
+  await memberListeners.get('submit')({ target: form, preventDefault() {} });
+  assert.equal(harness.workspace.qr_codes.length, 1);
+  assert.equal(harness.workspace.qr_codes[0].category, 'member');
+  assert.equal(harness.workspace.qr_codes[0].member_id, 'MEM-NEW');
+});
+
+test('QR viewer download button saves a PNG and reports success', async () => {
+  const modalListeners = new Map();
+  const notice = { hidden: true, textContent: '', className: '', setAttribute(name, value) { this[name] = value; } };
+  const modal = {
+    dataset: {},
+    addEventListener(type, listener) { modalListeners.set(type, listener); },
+    querySelector(selector) { return selector === '[data-qr-viewer-notice]' ? notice : null; },
+  };
+  let downloadedLink;
+  const document = {
+    body: { appendChild(link) { downloadedLink = link; } },
+    createElement(tag) {
+      if (tag === 'div') return { querySelector: (selector) => selector === 'canvas' ? { toDataURL: () => 'data:image/png;base64,abc' } : null };
+      return { click() { this.clicked = true; }, remove() {} };
+    },
+  };
+  const harness = createAdminHarness(createStorage(), {
+    qrViewerModal: modal,
+    body: document.body,
+    createElement: document.createElement,
+  });
+  const previousQrCode = global.QRCode;
+  global.QRCode = function QRCode() {};
+  try {
+    await harness.ready;
+    await modalListeners.get('click')({
+      target: {
+        dataset: { action: 'download-qr-image', qrPayload: 'MAXGYM:member:MEM-1', qrName: 'Budi', qrId: 'MEM-1' },
+        closest(selector) { return selector === '[data-action="download-qr-image"]' ? this : null; },
+      },
+    });
+  } finally {
+    if (previousQrCode === undefined) delete global.QRCode;
+    else global.QRCode = previousQrCode;
+  }
+  assert.equal(downloadedLink.download, 'maxgym-qr-Budi-MEM-1.png');
+  assert.equal(downloadedLink.href, 'data:image/png;base64,abc');
+  assert.equal(downloadedLink.clicked, true);
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.textContent, 'QR berhasil diunduh.');
+});
+
+test('edit action opens modal with selected record', async () => {
+  const storage = createStorage();
+  const { modal, title, fields, modalListeners, focusable, ready } = createModalHarness(storage, 'admin', {
+    products: [{ id: 'PRD-EDIT', name: 'Handuk latihan', category: 'Perlengkapan', unit_price: 35000, stock: 7, status: 'Aktif' }],
+  });
   const previousBootstrap = global.bootstrap;
   global.bootstrap = { Modal: { getOrCreateInstance: () => ({ show: () => { modal.shown = true; }, hide: () => { modal.shown = false; } }) } };
 
   try {
+    await ready;
     assert.equal(openAdminModal('products', 'PRD-EDIT'), true);
     assert.equal(modal.shown, true);
     assert.match(title.textContent, /Ubah/);
@@ -182,17 +1225,17 @@ test('modal entry points retain cashier module guards', () => {
   assert.equal(closeAdminModal(), true);
 });
 
-test('product CRUD modal does not mutate membership tariffs', () => {
+test('product CRUD modal does not mutate membership tariffs', async () => {
   const storage = createStorage();
-  storage.setItem('admin_products', JSON.stringify([]));
   storage.setItem('member_gym', JSON.stringify([{ id: 'GYM-1', plan: 'Bulanan' }]));
   storage.setItem('paket_pt', JSON.stringify([{ id: 'PT-1', jenis_paket: 'paket_3' }]));
   const before = ['member_gym', 'paket_pt'].map((key) => storage.getItem(key));
-  const { listeners, form, modal } = createModalHarness(storage);
+  const { listeners, form, modal, ready, workspace } = createModalHarness(storage);
   const previousBootstrap = global.bootstrap;
   global.bootstrap = { Modal: { getOrCreateInstance: () => ({ show: () => { modal.shown = true; }, hide: () => { modal.shown = false; } }) } };
 
   try {
+    await ready;
     assert.equal(openAdminModal('products'), true);
     form.dataset.adminForm = 'products';
     form.elements = [
@@ -200,11 +1243,11 @@ test('product CRUD modal does not mutate membership tariffs', () => {
       { name: 'category', value: 'Nutrisi' }, { name: 'price', value: '22000' },
       { name: 'stock', value: '12' }, { name: 'status', value: 'Aktif' },
     ];
-    listeners.get('submit')({
+    await listeners.get('submit')({
       preventDefault() {},
       target: { closest: (selector) => selector === '[data-admin-form]' ? form : null },
     });
-    assert.equal(JSON.parse(storage.getItem('admin_products'))[0].name, 'Protein shake');
+    assert.equal(workspace.products[0].name, 'Protein shake');
     assert.deepEqual(['member_gym', 'paket_pt'].map((key) => storage.getItem(key)), before);
   } finally {
     if (previousBootstrap === undefined) delete global.bootstrap;
@@ -212,24 +1255,75 @@ test('product CRUD modal does not mutate membership tariffs', () => {
   }
 });
 
-test('dashboard keeps existing summary and adds the four operational counts', () => {
+test('editing a member updates its profile and membership through the admin endpoint', async () => {
   const storage = createStorage();
-  storage.setItem('users', JSON.stringify([
+  const profile = {
+    id: 'profile-uuid',
+    role: 'member',
+    full_name: 'Budi',
+    email: 'budi@example.com',
+    phone: '0812',
+    address: 'Bandung',
+    account_status: 'aktif',
+  };
+  let updatedMember;
+  let workspace;
+  const harness = createModalHarness(storage, 'admin', {
+    user_profiles: [profile],
+  }, {
+    updateAdminMember: async (values) => {
+      updatedMember = values;
+      workspace.user_profiles[0] = { ...workspace.user_profiles[0], full_name: values.full_name, phone: values.phone, address: values.address };
+      return { data: { id: values.memberId }, error: null };
+    },
+  });
+  const { listeners, form, ready } = harness;
+  workspace = harness.workspace;
+
+  await ready;
+  assert.equal(openAdminModal('members', profile.id), true);
+  form.elements = [
+    { name: 'id', value: profile.id },
+    { name: 'nama_lengkap', value: 'Budi Updated' },
+    { name: 'email', value: 'budi@example.com' },
+    { name: 'no_telepon', value: '0813' },
+    { name: 'tanggal_lahir', value: '1995-02-03' },
+    { name: 'tempat_lahir', value: 'Sukabumi' },
+    { name: 'jenis_kelamin', value: 'L' },
+    { name: 'alamat', value: 'Sukabumi' },
+    { name: 'joinDate', value: '2026-01-01' },
+    { name: 'expirationDate', value: '2027-01-01' },
+  ];
+  await listeners.get('submit')({
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-admin-form]' ? form : null },
+  });
+
+  assert.equal(updatedMember.memberId, profile.id);
+  assert.equal(updatedMember.expiration_date, '2027-01-01');
+  assert.equal(workspace.user_profiles[0].full_name, 'Budi Updated');
+  assert.equal(workspace.user_profiles[0].account_status, 'aktif');
+});
+
+test('dashboard keeps existing summary and adds the four operational counts', () => {
+  const data = makeAdminData({
+    users: [
     { id_user: 'USR-SA', role: 'super_admin' },
     { id_user: 'USR-CASH', role: 'kasir' },
     { id_user: 'USR-M1', role: 'member' },
     { id_user: 'USR-M2', role: 'member' },
-  ]));
-  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-1' }, { id: 'EMP-2' }]));
+    ],
+    employees: [{ id: 'EMP-1' }, { id: 'EMP-2' }],
+  });
 
-  assert.deepEqual(getDashboardCounts(storage), {
+  assert.deepEqual(getDashboardCounts(data), {
     petugas: 2,
     pegawai: 2,
     petugasAbsensi: 1,
     member: 2,
   });
 
-  const html = renderAdminModule('overview', { storage });
+  const html = renderAdminModule('overview', { data });
   assert.match(html, /Total Member/);
   assert.match(html, /Transaksi Hari Ini/);
   assert.match(html, /Pendapatan Tercatat/);
@@ -238,6 +1332,112 @@ test('dashboard keeps existing summary and adds the four operational counts', ()
   assert.match(html, /<span>Pegawai<\/span>/);
   assert.match(html, /<span>Petugas Absensi<\/span>/);
   assert.match(html, /<span>Member<\/span>/);
+});
+
+test('dashboard figures stay empty on fresh database instead of showing sample data', () => {
+  const { localDate } = require('../assets/js/admin.js');
+  const today = localDate();
+  const html = renderAdminModule('overview', { data: makeAdminData() });
+
+  assert.doesNotMatch(html, /admin_demo|dummy|sample data/i);
+  assert.match(html, new RegExp(`<time datetime="${today}">`));
+  ['<span>Petugas</span><strong>0</strong>', '<span>Pegawai</span><strong>0</strong>',
+    '<span>Petugas Absensi</span><strong>0</strong>', '<span>Member</span><strong>0</strong>']
+    .forEach((snippet) => assert.ok(html.includes(snippet), snippet));
+  assert.doesNotMatch(html, /data-action="reload-admin-data"/);
+  assert.match(html, /dibaca langsung dari database\./);
+  assert.match(html, /0 catatan/);
+  assert.match(html, /0 kehadiran \/ 7 hari/);
+});
+
+test('dashboard business dates follow Asia/Jakarta for timestamps and records', () => {
+  const { businessDate, localDate } = require('../assets/js/admin.js');
+
+  assert.equal(businessDate('2026-12-06'), '2026-12-06');
+  assert.equal(businessDate('2026-12-06T18:27:00+00:00'), '2026-12-07');
+  assert.equal(businessDate(''), '');
+  assert.match(localDate(), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('dashboard sums revenue and attendance only from matching business dates', () => {
+  const { businessDate, localDate } = require('../assets/js/admin.js');
+  const stamp = (offsetDays, hourJakarta) => {
+    const date = localDate(offsetDays);
+    return new Date(`${date}T${String(hourJakarta).padStart(2, '0')}:00:00+07:00`).toISOString();
+  };
+  assert.equal(businessDate(stamp(0, 10)), localDate());
+  assert.equal(businessDate(stamp(0, 23)), localDate());
+  assert.equal(businessDate(stamp(-1, 10)), localDate(-1));
+  const data = makeAdminData({
+    transactions: [
+      { id: 'TRX-1', status: 'Selesai', date: stamp(0, 10), total: 50000 },
+      { id: 'TRX-2', status: 'disetujui', date: stamp(0, 23), total_bayar: 30000 },
+      { id: 'TRX-3', status: 'Selesai', date: stamp(-1, 10), total: 99999 },
+      { id: 'TRX-4', status: 'menunggu', date: stamp(0, 10), total: 1000 },
+    ],
+    employeeAttendance: [{ id: 'EA-1', date: localDate(), status: 'Hadir', employeeId: 'EMP-1' }],
+    memberAttendance: [{ id: 'MA-1', date: localDate(), status: 'Selesai' }, { id: 'MA-2', date: localDate(), status: 'Hadir' }],
+  });
+
+  const html = renderAdminModule('overview', { data });
+
+  assert.match(html, /Transaksi Disetujui<\/span><strong>2<\/strong>/);
+  assert.match(html, /Absensi Pegawai Hari Ini/);
+  assert.ok(html.includes('1 catatan</span>'), 'pegawai hari ini satu catatan');
+  assert.ok(html.includes('2 catatan</span>'), 'member hari ini dua catatan');
+  assert.match(html, /admin-dash-revenue-value">Rp\s?80\.000</);
+  assert.match(html, /179\.999/);
+});
+
+test('attendance line charts render seven labeled zero-value days', () => {
+  const html = renderAdminModule('overview', { data: makeAdminData() });
+  const charts = html.match(/<article class="admin-surface admin-dash-chart">[\s\S]*?<\/article>/g) || [];
+
+  assert.equal(charts.length, 2);
+  charts.forEach((chart) => {
+    const points = chart.match(/<circle\b/g) || [];
+    const dayLabels = chart.match(/<span class="admin-dash-chart-day">/g) || [];
+    const values = chart.match(/<span class="admin-dash-chart-value">0<\/span>/g) || [];
+    const accessibleDays = chart.match(/role="listitem" aria-label="[^"]+: 0 kehadiran"/g) || [];
+    assert.match(chart, /<svg\b[^>]*aria-hidden="true"/);
+    assert.match(chart, /class="admin-dash-chart-labels" role="list" aria-label=/);
+    assert.match(chart, /<polyline\b[^>]*class="admin-dash-chart-line"/);
+    assert.equal(points.length, 7);
+    assert.equal(dayLabels.length, 7);
+    assert.equal(values.length, 7);
+    assert.equal(accessibleDays.length, 7);
+    assert.doesNotMatch(chart, /admin-dash-bar/);
+  });
+});
+
+test('attendance line charts plot seven equal daily totals', () => {
+  const attendance = Array.from({ length: 7 }, (_, index) => ({
+    id: `ATT-${index}`,
+    date: localDate(index - 6),
+    status: 'Hadir',
+  }));
+  const html = renderAdminModule('overview', {
+    data: makeAdminData({ employeeAttendance: attendance, memberAttendance: attendance }),
+  });
+  const charts = html.match(/<article class="admin-surface admin-dash-chart">[\s\S]*?<\/article>/g) || [];
+
+  assert.equal(charts.length, 2);
+  charts.forEach((chart) => {
+    const values = chart.match(/<span class="admin-dash-chart-value">1<\/span>/g) || [];
+    const polyline = chart.match(/<polyline\b[^>]*points="([^"]+)"/);
+    assert.equal(values.length, 7);
+    assert.ok(polyline, 'chart has a plotted line');
+    const coordinates = polyline[1].trim().split(/\s+/).map((point) => point.split(',').map(Number));
+    assert.equal(coordinates.length, 7);
+    assert.equal(new Set(coordinates.map(([, y]) => y)).size, 1);
+  });
+});
+
+test('admin dashboard page has one dashboard panel, not a duplicate overview alias', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+
+  assert.equal((html.match(/data-admin-module-panel="dashboard"/g) || []).length, 1);
+  assert.equal((html.match(/data-admin-module-panel="overview"/g) || []).length, 0);
 });
 
 test('employee attendance captures immutable timestamp and job title', () => {
@@ -255,7 +1455,10 @@ test('employee attendance captures immutable timestamp and job title', () => {
   assert.equal(edited.time, '08:27');
   assert.equal(edited.status, 'Izin');
 
-  const html = renderAdminModule('employee-attendance', { storage });
+  const html = renderAdminModule('employee-attendance', { data: makeAdminData({
+    employees: [{ id: 'EMP-1', name: 'Andi', title: 'Pelatih' }],
+    employeeAttendance: [{ id: 'EAT-1', employeeId: 'EMP-1', date: '2026-12-06', time: '08:27', status: 'Hadir', recordSource: 'manual' }],
+  }) });
   assert.match(html, /Pelatih/);
   assert.match(html, /Tambah Absen/);
 });
@@ -278,8 +1481,12 @@ test('member attendance lookup includes phone in searchable row data', () => {
     { id_user: 'USR-M1', role: 'member', nama_lengkap: 'Budi', no_telepon: '081234567890' },
   ]));
 
-  const html = renderAdminModule('member-attendance', { storage });
+  const html = renderAdminModule('member-attendance', { data: makeAdminData({
+    users: [{ id_user: 'USR-M1', role: 'member', nama_lengkap: 'Budi', no_telepon: '081234567890' }],
+    memberAttendance: [{ id: 'MAT-1', memberId: 'USR-M1', date: '2026-12-06', time: '18:42', status: 'Hadir', recordSource: 'manual' }],
+  }) });
   assert.match(html, /data-search="[^"]*081234567890[^"]*"/);
+  assert.match(html, /<td data-label="Member">Budi<\/td>/);
 });
 
 test('manual member attendance captures immutable timestamp', () => {
@@ -296,7 +1503,7 @@ test('manual member attendance captures immutable timestamp', () => {
   assert.equal(edited.time, '18:42');
   assert.equal(edited.status, 'Selesai');
 
-  const html = renderAdminModule('member-attendance', { storage });
+  const html = renderAdminModule('member-attendance', { data: makeAdminData() });
   assert.match(html, /Tambah Absen/);
   assert.match(html, /Cari member/i);
 });
@@ -389,21 +1596,282 @@ test('penjaga scan attendance stays separate from employee and member records', 
   assert.equal(JSON.parse(storage.getItem('admin_member_attendance')).length, 0);
 });
 
-test('scanner module exposes USB, camera, image, and deliberate action controls', () => {
+test('scanner module exposes USB, camera, image, and automatic recording controls', () => {
   const storage = createStorage();
-  buildDummyAdminData(storage);
   const attendanceBefore = storage.getItem('admin_member_attendance');
-  const html = renderAdminModule('scanner', { storage });
+  const today = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date());
+  const html = renderAdminModule('scanner', {
+    storage,
+    data: makeAdminData({
+      employees: [{ id: 'EMP-1', name: 'Andi' }],
+      users: [{ id_user: 'MEM-1', role: 'member', nama_lengkap: 'Budi' }],
+      staff: [{ staffAccountId: 'STAFF-1', name: 'Sari' }],
+      employeeAttendance: [
+        { employeeId: 'EMP-1', date: today, time: '08:00', status: 'Hadir' },
+        { employeeId: 'EMP-1', date: '2020-01-01', time: '08:00', status: 'Hadir' },
+      ],
+      memberAttendance: [{ memberId: 'MEM-1', date: today, time: '08:15', status: 'Hadir' }],
+      guardAttendance: [{ recordId: 'STAFF-1', date: today, time: '08:30', status: 'Hadir' }],
+    }),
+  });
+  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
 
   assert.equal(isValidAdminModule('scanner'), true);
   assert.equal(canAccessAdminModule('kasir', 'scanner'), true);
   assert.match(html, /admin-scanner-grid/);
+  assert.match(html, /data-scanner-recent/);
+  assert.match(html, /Andi/);
+  assert.match(html, /Budi/);
+  assert.match(html, /Sari/);
+  assert.doesNotMatch(html, /2020-01-01/);
   assert.match(html, /data-scanner-payload-form/);
+  assert.match(html, /data-scanner-hid-input/);
   assert.match(html, /data-scanner-camera-select/);
   assert.match(html, /data-scanner-image/);
-  assert.match(html, /data-action="scanner-check-in"/);
-  assert.match(html, /data-action="scanner-check-out"/);
+  assert.match(html, /QR valid akan memilih masuk atau pulang dari catatan hari ini/);
+  assert.doesNotMatch(html, /data-action="scanner-check-in"|data-action="scanner-check-out"/);
+  assert.match(dashboardHtml, /class="admin-sidebar"/);
+  assert.match(dashboardHtml, /data-admin-module="scanner"/);
   assert.equal(storage.getItem('admin_member_attendance'), attendanceBefore);
+});
+
+test('rear camera is prioritized while every camera remains selectable', async () => {
+  const fixture = createCameraEnumerationHarness([
+    { id: 'front', label: 'Front camera' },
+    { id: 'back', label: 'Back camera' },
+    { id: 'rear', label: 'Rear camera' },
+    { id: 'environment', label: 'Environment camera' },
+    { id: 'belakang', label: 'KAMERA BELAKANG' },
+  ]);
+  try {
+    await fixture.ready;
+    await fixture.listeners.get('click')({ target: scannerActionTarget(fixture, 'scanner-enumerate') });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(fixture.options.map((option) => option.value), [
+      'back', 'rear', 'environment', 'belakang', 'front',
+    ]);
+    assert.equal(fixture.select.value, 'back');
+    assert.equal(fixture.startButton.disabled, false);
+  } finally {
+    fixture.restoreScanner();
+  }
+});
+
+test('camera list without rear label preserves original order', async () => {
+  const fixture = createCameraEnumerationHarness([
+    { id: 'first', label: 'Kamera 1' },
+    { id: 'second', label: 'USB camera' },
+  ]);
+  try {
+    await fixture.ready;
+    await fixture.listeners.get('click')({ target: scannerActionTarget(fixture, 'scanner-enumerate') });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(fixture.options.map((option) => option.value), ['first', 'second']);
+    assert.equal(fixture.select.value, 'first');
+  } finally {
+    fixture.restoreScanner();
+  }
+});
+
+test('no cameras available disables camera start', async () => {
+  const fixture = createCameraEnumerationHarness([]);
+  try {
+    await fixture.ready;
+    await fixture.listeners.get('click')({ target: scannerActionTarget(fixture, 'scanner-enumerate') });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(fixture.options.length, 0);
+    assert.equal(fixture.select.disabled, true);
+    assert.equal(fixture.startButton.disabled, true);
+    assert.match(fixture.feedback.textContent, /Tidak ada kamera/);
+  } finally {
+    fixture.restoreScanner();
+  }
+});
+
+test('scanner preview mirror toggles preview only and defaults off', async () => {
+  const fixture = createCameraEnumerationHarness([
+    { id: 'rear', label: 'Back camera' },
+    { id: 'front', label: 'Front camera' },
+  ]);
+  try {
+    await fixture.ready;
+    const markup = renderAdminModule('scanner', { data: makeAdminData() });
+    assert.match(markup, /data-scanner-mirror/);
+    assert.doesNotMatch(markup, /data-scanner-mirror[^>]*checked/);
+    const changeListener = fixture.listeners.get('change');
+
+    fixture.mirrorCheckbox.checked = true;
+    await changeListener({ target: fixture.mirrorCheckbox });
+    assert.equal(fixture.cameraPreview.classList['is-mirrored'], true);
+
+    fixture.mirrorCheckbox.checked = false;
+    await changeListener({ target: fixture.mirrorCheckbox });
+    assert.equal(fixture.cameraPreview.classList['is-mirrored'], false);
+  } finally {
+    fixture.restoreScanner();
+  }
+});
+
+test('camera scan records automatically once while the RPC is in flight', async () => {
+  let resolveScan;
+  let scanCalls = 0;
+  let cameraCallback;
+  let markCameraStarted;
+  let workspaceLoads = 0;
+  let cameraStops = 0;
+  const cameraStarted = new Promise((resolve) => { markCameraStarted = resolve; });
+  const scanRequest = new Promise((resolve) => { resolveScan = resolve; });
+  const workspace = createAdminWorkspace({
+    members: [{
+      id: 'MEM-SCAN-1',
+      profile_id: null,
+      full_name: 'Member Scanner',
+      status: 'aktif',
+    }],
+  });
+  const dataAccess = createDataAccess(workspace, {
+    getAdminWorkspace: async () => {
+      workspaceLoads += 1;
+      return { data: workspace, error: null };
+    },
+    scanAttendance: async (input) => {
+      scanCalls += 1;
+      assert.deepEqual(input, { category: 'member', recordId: 'MEM-SCAN-1', attendanceType: 'gym' });
+      return scanRequest;
+    },
+  });
+  const nodes = {
+    '[data-scanner-identity]': { hidden: true },
+    '[data-scanner-empty]': { hidden: false, textContent: '' },
+    '[data-scanner-name]': { textContent: '' },
+    '[data-scanner-category]': { textContent: '' },
+    '[data-scanner-record-id]': { textContent: '' },
+    '[data-scanner-status]': { textContent: '' },
+    '[data-scanner-feedback]': {
+      textContent: '',
+      classList: { toggle(name, active) { this[name] = active; } },
+    },
+    '[data-action="scanner-check-in"]': { disabled: true },
+    '[data-action="scanner-check-out"]': { disabled: true },
+    '[data-scanner-camera-select]': { value: 'camera-1' },
+    '[data-action="scanner-start"]': { disabled: false },
+    '[data-action="scanner-stop"]': { disabled: true },
+  };
+  const scannerContent = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelector: (selector) => nodes[selector] || null,
+    querySelectorAll: (selector) => selector.includes('scanner-check-')
+      ? [nodes['[data-action="scanner-check-in"]'], nodes['[data-action="scanner-check-out"]']]
+      : [],
+    closest: (selector) => selector === '[data-admin-content]' ? scannerContent : null,
+  };
+  const dashboardContent = { innerHTML: '', classList: { add() {}, remove() {} } };
+  const previousScanner = global.Html5Qrcode;
+  class ScannerStub {
+    async start(cameraId, config, onSuccess) {
+      assert.equal(cameraId, 'camera-1');
+      assert.equal(config.fps, 10);
+      cameraCallback = onSuccess;
+      markCameraStarted();
+    }
+    async stop() { cameraStops += 1; }
+    async clear() {}
+  }
+  global.Html5Qrcode = ScannerStub;
+
+  try {
+    const harness = createAdminHarness(createStorage(), {
+      initialModule: 'scanner',
+      role: 'kasir',
+      workspace,
+      dataAccess,
+      panelContents: { dashboard: dashboardContent, scanner: scannerContent },
+    });
+    await harness.ready;
+    const startTarget = {
+      dataset: { action: 'scanner-start', module: 'scanner' },
+      closest(selector) {
+        if (selector === '[data-action], [data-go-module]') return this;
+        return selector === '[data-admin-content]' ? scannerContent : null;
+      },
+    };
+    await harness.listeners.get('click')({ target: startTarget });
+    await cameraStarted;
+
+    cameraCallback('not-a-valid-qr');
+    cameraCallback('MAXGYM:member:MEM-SCAN-1');
+    cameraCallback('MAXGYM:member:MEM-SCAN-1');
+    assert.equal(scanCalls, 1);
+    assert.equal(nodes['[data-scanner-name]'].textContent, 'Member Scanner');
+
+    resolveScan({ data: { action: 'check_in', record_id: 'MEM-SCAN-1' }, error: null });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(nodes['[data-scanner-feedback]'].textContent, /masuk berhasil/i);
+    assert.equal(scanCalls, 1);
+    assert.equal(workspaceLoads, 2);
+    assert.equal(cameraStops, 1);
+  } finally {
+    if (previousScanner === undefined) delete global.Html5Qrcode;
+    else global.Html5Qrcode = previousScanner;
+  }
+});
+
+test('USB scanner form submits one Enter-suffixed payload and refocuses after recording', async () => {
+  let resolveScan;
+  let scanCalls = 0;
+  const scanRequest = new Promise((resolve) => { resolveScan = resolve; });
+  const workspace = createAdminWorkspace({
+    members: [{
+      id: 'MEM-HID-1',
+      profile_id: null,
+      full_name: 'Member HID',
+      status: 'aktif',
+    }],
+  });
+  const dataAccess = createDataAccess(workspace, {
+    scanAttendance: async () => {
+      scanCalls += 1;
+      return scanRequest;
+    },
+  });
+  const { content, input } = createScannerPanel();
+  const harness = createAdminHarness(createStorage(), {
+    initialModule: 'scanner',
+    role: 'kasir',
+    workspace,
+    dataAccess,
+    panelContents: {
+      dashboard: { innerHTML: '', classList: { add() {}, remove() {} } },
+      scanner: content,
+    },
+  });
+  await harness.ready;
+  input.value = 'MAXGYM:member:MEM-HID-1';
+  const form = {
+    matches: (selector) => selector === '[data-scanner-payload-form]',
+    elements: { namedItem: (name) => name === 'payload' ? input : null },
+    closest: (selector) => selector === '[data-admin-content]' ? content : null,
+  };
+  const event = {
+    preventDefault() {},
+    target: { closest: (selector) => selector === '[data-scanner-payload-form]' ? form : null },
+  };
+  const submit = harness.listeners.get('submit');
+
+  const firstEnter = submit(event);
+  const repeatedEnter = submit(event);
+  assert.equal(scanCalls, 1);
+  resolveScan({ data: { action: 'check_in', record_id: 'MEM-HID-1' }, error: null });
+  await Promise.all([firstEnter, repeatedEnter]);
+  assert.equal(input.value, '');
+  assert.equal(input.focused, true);
+  assert.match(content.querySelector('[data-scanner-feedback]').textContent, /masuk berhasil/i);
 });
 
 test('pegawai scans write to employee attendance with a separate check-out time', () => {
@@ -431,31 +1899,28 @@ test('admin login dispatch sends admins to dashboard', () => {
   assert.equal(resolveAdminDestination({ role: 'admin' }), 'dashboard.html');
 });
 
-test('admin login rejects member sessions and clears them', () => {
-  const values = new Map();
-  const storage = {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-    removeItem: (key) => values.delete(key),
+test('admin login rejects member sessions and clears them', async () => {
+  const previousApp = global.MaxGymApp;
+  global.MaxGymApp = {
+    login: async () => ({ role: 'member' }),
+    logout: async () => {},
   };
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-
-  const session = loginAdmin('rizky@maxgym.id', 'rizky123', storage);
-
-  assert.equal(session, null);
-  assert.equal(app.getSession(storage), null);
+  try {
+    assert.equal(await loginAdmin('member@example.com', 'password'), null);
+  } finally {
+    if (previousApp === undefined) delete global.MaxGymApp;
+    else global.MaxGymApp = previousApp;
+  }
 });
 
-test('admin login accepts admin credentials and redirects relative to the login page', () => {
+test('admin login accepts admin credentials and redirects relative to the login page', async () => {
   const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
   const location = { destinations: [], assign(destination) { this.destinations.push(destination); } };
   const formListeners = new Map();
+  const app = { login: async () => ({ role: 'super_admin' }), normalizeAdminRole: (role) => role };
   const inputs = {
-    '#admin-email': { value: 'admin@maxgym.id' },
-    '#admin-password': { value: 'admin123' },
+    '#admin-email': { value: 'admin@example.com' },
+    '#admin-password': { value: 'secure-password' },
     '#admin-login-message': { textContent: '', className: '' },
   };
   const document = {
@@ -465,39 +1930,126 @@ test('admin login accepts admin credentials and redirects relative to the login 
     querySelectorAll: () => [],
   };
 
-  initAdminLogin({ document, storage, app, location });
-  formListeners.get('submit')({ preventDefault() {} });
+  const previousApp = global.MaxGymApp;
+  global.MaxGymApp = app;
+  await initAdminLogin({ document, storage, app, location });
+  await formListeners.get('submit')({ preventDefault() {} });
 
   assert.deepEqual(location.destinations, ['dashboard.html']);
-  assert.equal(app.getSession(storage).role, 'super_admin');
+  if (previousApp === undefined) delete global.MaxGymApp;
+  else global.MaxGymApp = previousApp;
 });
 
-test('existing admin sessions redirect to dashboard.html relative to the login page', () => {
+test('admin login shows logout notice only when no session exists', async () => {
+  const createLoginFixture = (session) => {
+    const formListeners = new Map();
+    const message = { textContent: '', className: '' };
+    const inputs = {
+      '#admin-email': { value: '' },
+      '#admin-password': { value: '' },
+      '#admin-login-message': message,
+    };
+    const document = {
+      querySelector: (selector) => selector === '#admin-login-form'
+        ? { addEventListener: (type, listener) => formListeners.set(type, listener) }
+        : inputs[selector] || null,
+      querySelectorAll: () => [],
+    };
+    const location = {
+      search: '?logout=1',
+      destinations: [],
+      assign(destination) { this.destinations.push(destination); },
+    };
+    const app = {
+      getCurrentSession: async () => ({ data: session, error: null }),
+      normalizeAdminRole: (role) => role,
+    };
+    return { app, document, location, message };
+  };
+
+  const anonymous = createLoginFixture(null);
+  await initAdminLogin(anonymous);
+  assert.match(anonymous.message.textContent, /Anda telah logout/);
+  assert.match(anonymous.message.textContent, /Lakukan login terlebih dahulu/);
+  assert.deepEqual(anonymous.location.destinations, []);
+
+  const authenticated = createLoginFixture({ role: 'super_admin' });
+  await initAdminLogin(authenticated);
+  assert.equal(authenticated.message.textContent, '');
+  assert.deepEqual(authenticated.location.destinations, ['dashboard.html']);
+});
+
+test('admin logout replaces dashboard history after Supabase signs out', async () => {
+  const createLogoutFixture = (logout) => {
+    const listeners = new Map();
+    const calls = [];
+    const logoutButton = {
+      addEventListener(type, listener) { listeners.set(type, listener); },
+    };
+    const notice = {
+      hidden: true,
+      textContent: '',
+      setAttribute(name, value) { this[name] = value; },
+    };
+    const location = {
+      assigned: null,
+      replaced: null,
+      assign(url) { calls.push(['assign', url]); this.assigned = url; },
+      replace(url) { calls.push(['replace', url]); this.replaced = url; },
+    };
+    const { document, ready } = createAdminHarness(createStorage(), {
+      app: {
+        logout: async () => {
+          calls.push(['logout']);
+          await logout();
+        },
+        getSession: () => ({ role: 'admin', id_user: 'USR-004' }),
+      },
+      location,
+      logoutButton,
+      panelContents: {},
+    });
+    document.querySelector = (selector) => selector === '#admin-global-notice' ? notice : null;
+    return { calls, document, listeners, location, notice, ready };
+  };
+
+  const successful = createLogoutFixture(async () => {});
+  await successful.ready;
+  await successful.listeners.get('click')();
+  assert.deepEqual(successful.calls, [['logout'], ['replace', 'index.html?logout=1']]);
+  assert.equal(successful.location.assigned, null);
+  assert.equal(successful.location.replaced, 'index.html?logout=1');
+  assert.equal(successful.document.body.dataset.page, 'admin-dashboard');
+
+  const failing = createLogoutFixture(async () => { throw new Error('Sign-out failed'); });
+  await failing.ready;
+  await failing.listeners.get('click')();
+  assert.deepEqual(failing.calls, [['logout']]);
+  assert.equal(failing.location.replaced, null);
+  assert.equal(failing.location.assigned, null);
+  assert.equal(failing.document.body.dataset.page, 'admin-dashboard');
+  assert.equal(failing.notice.hidden, false);
+  assert.match(failing.notice.textContent, /Sign-out failed/);
+  assert.equal(failing.document.querySelector('#admin-login-message'), null);
+});
+
+test('existing admin sessions redirect to dashboard.html relative to the login page', async () => {
   const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  loginAdmin('admin@maxgym.id', 'admin123', storage);
+  const app = {
+    getCurrentSession: async () => ({ data: { role: 'super_admin' }, error: null }),
+    normalizeAdminRole: (role) => role,
+  };
+  global.MaxGymApp = app;
   const location = { destinations: [], assign(destination) { this.destinations.push(destination); } };
+  const document = { querySelector: () => null };
 
-  initAdminLogin({ document: {}, storage, app, location });
+  const previousApp = global.MaxGymApp;
+  global.MaxGymApp = app;
+  await initAdminLogin({ document, storage, app, location });
 
   assert.deepEqual(location.destinations, ['dashboard.html']);
-});
-
-test('new admin-managed member records wait for approval and edits preserve status', () => {
-  const pending = buildMemberRecord({ id_user: 'USR-NEW' }, null);
-  const active = buildMemberRecord({ id_user: 'USR-OLD', nama_lengkap: 'Updated name' }, {
-    role: 'member',
-    status_akun: 'aktif',
-    password: 'secret',
-    created_at: '2026-01-01T00:00:00.000Z',
-  });
-
-  assert.equal(pending.role, 'member');
-  assert.equal(pending.status_akun, 'menunggu');
-  assert.equal(active.role, 'member');
-  assert.equal(active.status_akun, 'aktif');
-  assert.equal(active.password, 'secret');
+  if (previousApp === undefined) delete global.MaxGymApp;
+  else global.MaxGymApp = previousApp;
 });
 
 test('kasir cannot access restricted admin modules', () => {
@@ -551,7 +2103,15 @@ test('full-width admin layout CSS includes no shell max-width', () => {
   assert.doesNotMatch(css, /max-width:\s*(480|960)px/i);
 });
 
-test('collapsed admin sidebar is hidden and restored with the menu state', () => {
+test('member bottom navigation keeps five destinations in a shrinkable row below desktop width', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/style.css'), 'utf8');
+  assert.match(css, /\.bottom-nav\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
+  assert.match(css, /\.bottom-nav-link\s*\{[^}]*min-width:\s*0/s);
+  assert.match(css, /@media \(max-width:\s*1023px\)\s*\{\s*\.bottom-nav-link span\s*\{[^}]*white-space:\s*nowrap/s);
+  assert.match(css, /@media \(min-width:\s*1024px\)[\s\S]*?\.bottom-nav\s*\{[^}]*display:\s*flex/s);
+});
+
+test('collapsed admin sidebar is hidden and restored with the menu state', async () => {
   const attributes = new Map();
   const listeners = new Map();
   const classes = new Set();
@@ -585,7 +2145,7 @@ test('collapsed admin sidebar is hidden and restored with the menu state', () =>
     addEventListener: (_name, listener) => { breakpointListener = listener; },
   };
 
-  const initialized = require('../assets/js/admin.js').initAdminShell({
+  const initialized = await require('../assets/js/admin.js').initAdminShell({
     document,
     storage: {},
     app: {
@@ -626,40 +2186,10 @@ test('desktop auth shell has no rounded corners', () => {
   assert.match(css, /@media \(min-width: 1024px\)[\s\S]*?\.app-shell--auth\s*\{[^}]*border-radius:\s*0/);
 });
 
-test('buildDummyAdminData seeds employee and member attendance tables', () => {
-  const storage = createStorage();
-  const data = buildDummyAdminData(storage);
-
-  assert.equal(data.employees.length >= 4, true);
-  assert.equal(data.memberAttendance.length >= 4, true);
-  for (const key of [
-    'admin_employees', 'admin_member_attendance', 'admin_products', 'admin_expenses',
-    'admin_payroll', 'admin_transactions', 'admin_settings',
-  ]) {
-    assert.notEqual(storage.getItem(key), null, `${key} should be seeded`);
-  }
-});
-
 test('employee QR payload follows Task 4 lowercase categories', () => {
   const employee = { id: 'EMP-TEST', name: 'Demo Employee' };
   assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
   assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
-});
-
-test('refreshEmployeeQr preserves stable lowercase payload for unchanged employee', () => {
-  const storage = createStorage();
-  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
-  storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-TEST', name: 'Demo Employee' }]));
-
-  const first = refreshEmployeeQr('EMP-TEST', storage);
-  const second = refreshEmployeeQr('EMP-TEST', storage);
-  const employee = JSON.parse(storage.getItem('admin_employees'))[0];
-
-  assert.equal(second, 'MAXGYM:pegawai:EMP-TEST');
-  assert.equal(first, second);
-  assert.equal(employee.qrPayload, second);
-  assert.equal(Object.hasOwn(employee, 'qrRefreshedAt'), false);
-  assert.equal(refreshEmployeeQr('missing', storage), null);
 });
 
 test('receipt builder rejects unknown transactions', () => {
@@ -678,16 +2208,209 @@ test('receipt builder includes total and payment method', () => {
   assert.match(receipt, /Rp200\.000/);
   assert.match(receipt, /Tunai|Transfer|Kartu/);
   assert.match(receipt, /Paket latihan/);
+  assert.match(receipt, /<h1>3DGYM Performance<\/h1>/);
+});
+
+test('transaction workspace shows member orders and service transfer proofs without public URLs', () => {
+  const html = renderAdminModule('transactions', { data: makeAdminData({
+    users: [{ id_user: 'member-1', nama_lengkap: 'Member One', role: 'member' }],
+    serviceTransactions: [{
+      id_transaksi: 'service-1',
+      kode_transaksi: 'TRX-1',
+      id_user: 'member-1',
+      jenis_transaksi: 'pt',
+      total_bayar: 800000,
+      metode_bayar: 'transfer',
+      status: 'menunggu',
+      receiptPath: 'member-1/service-proof.pdf',
+    }],
+    sales: [{
+      id: 'sale-1',
+      code: 'SALE-1',
+      id_user: 'member-1',
+      customer: 'Member One',
+      date: '2026-12-07',
+      method: 'transfer',
+      total: 10000,
+      status: 'menunggu',
+      receiptPath: 'member-1/order-proof.png',
+      items: [{ name: 'Air mineral', quantity: 2, subtotal: 10000 }],
+    }],
+  }) });
+
+  assert.match(html, /data-action="view-payment-proof"/);
+  assert.match(html, /data-action="approve-product-order"/);
+  assert.match(html, /data-action="reject-product-order"/);
+  assert.match(html, /Air mineral × 2/);
+  assert.match(html, /service-proof\.pdf/);
+  assert.doesNotMatch(html, /https:\/\/[^"]+signed/);
+});
+
+test('transaction workspace distinguishes guest orders and exposes receipt retry only after email failure', () => {
+  const html = renderAdminModule('transactions', { data: makeAdminData({
+    sales: [
+      {
+        id: 'guest-cash', code: 'GUEST-1', guestName: 'Tamu Gym', guestEmail: 'tamu@example.test',
+        date: '2026-12-07', total: 25000, status: 'menunggu', method: 'tunai',
+        guestOrder: true, receiptEmailStatus: 'pending', items: [{ name: 'Air mineral', quantity: 1 }],
+      },
+      {
+        id: 'guest-qris', code: 'GUEST-2', guestName: 'Pelanggan Baru', guestEmail: 'baru@example.test',
+        date: '2026-12-07', total: 30000, status: 'Selesai', method: 'qris',
+        guestOrder: true, receiptEmailStatus: 'failed', items: [{ name: 'Handuk', quantity: 1 }],
+      },
+      {
+        id: 'guest-sent', code: 'GUEST-3', guestName: 'Email Terkirim', guestEmail: 'sent@example.test',
+        date: '2026-12-07', total: 10000, status: 'Selesai', method: 'tunai',
+        guestOrder: true, receiptEmailStatus: 'sent', items: [{ name: 'Minuman', quantity: 1 }],
+      },
+      {
+        id: 'member-order', code: 'MEM-1', id_user: 'member-1', customer: 'Member One',
+        date: '2026-12-07', total: 5000, status: 'menunggu', method: 'transfer',
+        items: [{ name: 'Produk member', quantity: 1 }],
+      },
+    ],
+  }) });
+
+  assert.match(html, /Pesanan produk tamu/);
+  assert.match(html, /Tamu Gym/);
+  assert.match(html, /tamu@example\.test/);
+  assert.match(html, /Tunai/);
+  assert.match(html, /QRIS/);
+  assert.match(html, /Email terkirim/);
+  assert.match(html, /Pengiriman struk gagal/);
+  assert.match(html, /data-action="retry-product-receipt" data-id="guest-qris"/);
+  assert.doesNotMatch(html, /data-action="retry-product-receipt" data-id="guest-sent"/);
+  assert.match(html, /data-action="approve-product-order" data-id="guest-cash"/);
+  assert.match(html, /data-action="approve-product-order" data-id="member-order"/);
+  assert.doesNotMatch(html, /guest@example\.test/);
+});
+
+test('guest approval keeps the sale approved when email fails and retries only until sent', async () => {
+  const previousLocation = Object.getOwnPropertyDescriptor(global, 'location');
+  Object.defineProperty(global, 'location', {
+    configurable: true,
+    value: { hash: '#module=transactions' },
+  });
+  const notice = { textContent: '', setAttribute() {} };
+  const panel = {
+    innerHTML: '',
+    querySelector: (selector) => selector === '[data-admin-notice]' ? notice : null,
+    setAttribute() {},
+    removeAttribute() {},
+    classList: { add() {}, remove() {} },
+  };
+  const sale = {
+    id: 'guest-1',
+    code: 'GUEST-1',
+    member_id: null,
+    guest_name: 'Tamu Gym',
+    guest_email: 'tamu@example.test',
+    cashier_id: null,
+    created_at: '2026-12-07T10:00:00Z',
+    payment_method: 'qris',
+    total_amount: 25000,
+    status: 'menunggu',
+    receipt_email_status: 'not_sent',
+  };
+  const workspace = createAdminWorkspace({ sales: [sale] });
+  const calls = [];
+  const dataAccess = createDataAccess(workspace, {
+    getAdminWorkspace: async () => ({ data: workspace, error: null }),
+    reviewProductOrder: async (id, decision) => {
+      calls.push(['review', id, decision]);
+      sale.status = 'Selesai';
+      sale.reviewed_at = '2026-12-07T11:00:00Z';
+      return { data: id, error: null };
+    },
+    sendProductReceipt: async (id) => {
+      calls.push(['receipt', id]);
+      if (sale.receipt_email_status !== 'sent') {
+        sale.receipt_email_status = calls.filter(([type]) => type === 'receipt').length === 1 ? 'failed' : 'sent';
+      }
+      return sale.receipt_email_status === 'failed'
+        ? { data: null, error: new Error('Email service unavailable.') }
+        : { data: { status: 'sent' }, error: null };
+    },
+  });
+
+  try {
+    const harness = createAdminHarness(createStorage(), {
+      dataAccess,
+      panelContents: { transactions: panel },
+    });
+    await harness.ready;
+    assert.match(panel.innerHTML, /Tamu Gym/);
+    assert.match(panel.innerHTML, /tamu@example\.test/);
+    assert.match(panel.innerHTML, /QRIS/);
+
+    const clickAction = async (action) => {
+      const target = {
+        dataset: { action, id: 'guest-1' },
+        closest(selector) {
+          if (selector === '[data-action], [data-go-module]') return target;
+          if (selector === '[data-admin-content]') return panel;
+          return null;
+        },
+      };
+      await harness.listeners.get('click')({ target });
+    };
+
+    await clickAction('approve-product-order');
+    assert.deepEqual(calls, [['review', 'guest-1', 'approve'], ['receipt', 'guest-1']]);
+    assert.equal(sale.status, 'Selesai');
+    assert.equal(sale.receipt_email_status, 'failed');
+    assert.match(notice.textContent, /Pesanan telah disetujui, tetapi email struk gagal dikirim/i);
+    assert.match(panel.innerHTML, /Kirim ulang struk/);
+
+    await clickAction('retry-product-receipt');
+    assert.equal(sale.receipt_email_status, 'sent');
+    assert.match(notice.textContent, /Struk email berhasil dikirim/i);
+    assert.doesNotMatch(panel.innerHTML, /Kirim ulang struk/);
+
+    await clickAction('retry-product-receipt');
+    assert.equal(calls.filter(([type]) => type === 'receipt').length, 2);
+  } finally {
+    if (previousLocation) Object.defineProperty(global, 'location', previousLocation);
+    else delete global.location;
+  }
+});
+
+test('rejected product proof remains linked when deletion fails and can be retried', async () => {
+  let clearCalls = 0;
+  const failure = new Error('Storage tidak tersedia.');
+  await assert.rejects(deleteRejectedProductProof('sale-1', 'member-1/proof.pdf', {
+    removePaymentProof: async () => ({ data: null, error: failure }),
+    clearRejectedOrderProof: async () => { clearCalls += 1; return { data: 'sale-1', error: null }; },
+  }), /Storage tidak tersedia/);
+  assert.equal(clearCalls, 0);
+
+  const calls = [];
+  const result = await deleteRejectedProductProof('sale-1', 'member-1/proof.pdf', {
+    removePaymentProof: async (proofPath) => {
+      calls.push(['remove', proofPath]);
+      return { data: [], error: null };
+    },
+    clearRejectedOrderProof: async (orderId) => {
+      calls.push(['clear', orderId]);
+      return { data: orderId, error: null };
+    },
+  });
+  assert.equal(result, 'sale-1');
+  assert.deepEqual(calls, [
+    ['remove', 'member-1/proof.pdf'],
+    ['clear', 'sale-1'],
+  ]);
 });
 
 test('printReceipt mounts the receipt before calling window.print', () => {
-  const storage = createStorage();
-  storage.setItem('admin_transactions', JSON.stringify([{
+  const data = makeAdminData({ transactions: [{
     id: 'SALE-1',
+    status: 'Selesai',
     total: 200000,
     method: 'Transfer',
     items: [{ name: 'Paket latihan', quantity: 1, price: 200000 }],
-  }]));
+  }] });
   const children = [];
   const receiptElement = {
     className: 'admin-print-receipt',
@@ -709,7 +2432,7 @@ test('printReceipt mounts the receipt before calling window.print', () => {
   };
   let printCalls = 0;
 
-  printReceipt('SALE-1', storage, {
+  printReceipt('SALE-1', data, {
     document,
     print() {
       printCalls += 1;
@@ -722,85 +2445,346 @@ test('printReceipt mounts the receipt before calling window.print', () => {
   assert.deepEqual(children, []);
 });
 
+test('service receipts print the member name from the linked profile', () => {
+  const data = makeAdminData({
+    users: [{ id_user: 'member-1', nama_lengkap: 'Member One', role: 'member' }],
+    transactions: [{
+      id_transaksi: 'TRX-1', id_user: 'member-1', jenis_transaksi: 'pt',
+      status: 'disetujui', total_bayar: 500000, metode_bayar: 'tunai',
+    }],
+  });
+  let markup = '';
+  const receiptElement = { remove() {} };
+  const document = {
+    body: { appendChild() {} },
+    querySelector: () => null,
+    createElement: () => ({
+      set innerHTML(value) { markup = value; },
+      get firstElementChild() { receiptElement.innerHTML = markup; return receiptElement; },
+    }),
+  };
+
+  printReceipt('TRX-1', data, { document, print() {} });
+
+  assert.match(markup, /Member One/);
+});
+
 test('print CSS hides app chrome and exposes only the receipt', () => {
   const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
   assert.match(css, /@media print[\s\S]*?body \* \{[^}]*visibility:\s*hidden/);
   assert.match(css, /\.admin-print-receipt,\s*\.admin-print-receipt \* \{[^}]*visibility:\s*visible/);
+  assert.match(css, /#cashier-receipt-modal \.admin-print-receipt \{[^}]*display:\s*none/);
 });
 
 test('member attendance view remains searchable and has table actions', () => {
-  const storage = createStorage();
-  const data = buildDummyAdminData(storage);
-  const snapshot = JSON.stringify(data.memberAttendance);
-  const html = renderAdminModule('member-attendance', { storage });
+  const data = makeAdminData({
+    users: [{ id_user: 'USR-1', role: 'member', nama_lengkap: 'Budi', no_telepon: '08123456789' }],
+    memberAttendance: [{ id: 'MAT-1', memberId: 'USR-1', name: 'Budi', date: '2026-12-06', time: '10:00', status: 'Hadir', recordSource: 'manual' }],
+  });
+  const html = renderAdminModule('member-attendance', { data });
 
   assert.match(html, /data-member-attendance-search/);
   assert.match(html, /data-action="edit-member-attendance"/);
-  assert.equal(storage.getItem('admin_member_attendance'), snapshot);
+  assert.match(html, /08123456789/);
 });
 
-test('approved registration queue remains sourced from the existing users API', () => {
-  const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  const member = app.registerUser({
-    nama_lengkap: 'Demo Queue Member',
-    tanggal_lahir: '2001-04-12',
-    no_telepon: '081200000099',
-    email: 'queue@maxgym.id',
-    password: 'queue123',
-  }, storage);
-
-  const html = renderAdminModule('members', { storage });
-
-  assert.match(html, new RegExp(member.id_user));
-  assert.match(html, /data-action="approve-registration"/);
-  assert.match(html, /data-action="reject-registration"/);
+test('member module uses Supabase records and directs registration through cashier flow', () => {
+  const html = renderAdminModule('members', { data: makeAdminData({
+    users: [{ id_user: 'USR-1', role: 'member', memberNumber: 1042, nama_lengkap: 'Budi', email: 'budi@example.com', status_akun: 'aktif' }],
+  }) });
+  assert.match(html, /USR-1/);
+  assert.match(html, /Budi/);
+  assert.match(html, /Nomor Member/);
+  assert.match(html, /MEM-1042/);
+  assert.match(html, /data-action="open-admin-modal" data-module="members">Daftarkan Member/);
+  assert.doesNotMatch(html, /data-action="approve-registration"/);
+  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
+  assert.doesNotMatch(dashboardHtml, /name="password"/);
+  assert.match(dashboardHtml, /name="join_date"/);
+  assert.match(dashboardHtml, /name="expiration_date"/);
 });
 
-test('member profile editing preserves approval status and generic add cannot create an account', () => {
-  const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  const users = JSON.parse(storage.getItem('users'));
-  const member = users.find((user) => user.role === 'member');
-  member.status_akun = 'menunggu';
-  storage.setItem('users', JSON.stringify(users));
+test('member table shows join and expiry dates and marks expired membership dates', () => {
+  const html = renderAdminModule('members', { data: makeAdminData({
+    users: [{
+      id_user: 'USR-2', role: 'member', memberNumber: 1043, nama_lengkap: 'Citra',
+      joinDate: '2026-01-01', expirationDate: '2026-02-01',
+    }],
+  }) });
 
-  const html = renderAdminModule('members', { storage });
-  assert.doesNotMatch(html, /name="status_akun"/);
+  assert.match(html, /Tanggal Join/);
+  assert.match(html, /Tanggal Expired/);
+  assert.match(html, /2026-01-01/);
+  assert.match(html, /class="[^"]*is-expired/);
+});
 
-  const { listeners } = createAdminHarness(storage);
-  const form = {
-    dataset: { adminForm: 'members' },
-    elements: [
-      { name: 'id', value: member.id_user },
-      { name: 'nama_lengkap', value: member.nama_lengkap },
-      { name: 'email', value: member.email },
-      { name: 'no_telepon', value: member.no_telepon },
-      { name: 'alamat', value: member.alamat },
-      { name: 'status_akun', value: 'aktif' },
-    ],
-    closest: () => form,
+test('employee table shows NIP, name, gender, phone, title, and actions without department', () => {
+  const html = renderAdminModule('employees', { data: makeAdminData({
+    employees: [{
+      id: 'EMP-1', nip: '198701012026', name: 'Sari', gender: 'P', phone: '081200000001',
+      title: 'Pelatih', department: 'Operasional', status: 'Aktif',
+    }],
+  }) });
+
+  assert.match(html, /NIP/);
+  assert.match(html, /Nama/);
+  assert.match(html, /Jenis Kelamin \(JK\)/);
+  assert.match(html, /No HP/);
+  assert.match(html, /Jabatan/);
+  assert.match(html, /198701012026/);
+  assert.doesNotMatch(html, />Bagian</);
+});
+
+test('admin record, attendance, and transaction tables start with sequential row numbers', () => {
+  const member = (id, name) => ({ id_user: id, role: 'member', memberNumber: Number(id), nama_lengkap: name });
+  const data = makeAdminData({
+    users: [member('1', 'Budi'), member('2', 'Sari')],
+    employees: [{ id: 'EMP-1', name: 'Sari', title: 'Pelatih' }],
+    products: [{ id: 'PROD-1', name: 'Air', category: 'F&B', price: 5000, stock: 2, status: 'Aktif' }],
+    expenses: [{ id: 'EXP-1', date: '2026-12-10', category: 'Listrik', description: 'Listrik', amount: 10000, method: 'Tunai' }],
+    payroll: [{ id: 'PAY-1', employee: 'Sari', period: '2026-12', base: 1000000, bonus: 0, status: 'Belum dibayar' }],
+    staff: [{ id: 'STAFF-1', staffAccountId: 'STAFF-1', name: 'Rina', email: 'rina@example.test', role: 'kasir', status: 'Aktif' }],
+    employeeAttendance: [{ id: 'EA-1', employeeId: 'EMP-1', date: '2026-12-10', time: '08:00', status: 'Hadir' }],
+    memberAttendance: [{ id: 'MA-1', memberId: '1', name: 'Budi', date: '2026-12-10', time: '09:00', status: 'Hadir' }],
+    serviceTransactions: [{ id_transaksi: 'TRX-1', kode_transaksi: 'TRX-1', id_user: '1', jenis_transaksi: 'gym_baru', durasi_bulan: 1, total_bayar: 200000, status: 'menunggu', tgl_transaksi: '2026-12-10' }],
+  });
+  const modules = [
+    'employees', 'members', 'products', 'expenses', 'payroll', 'staff',
+    'employee-attendance', 'member-attendance', 'transactions',
+  ];
+
+  for (const moduleId of modules) {
+    const html = renderAdminModule(moduleId, { data });
+    assert.match(html, /<th(?: scope="col")?>No\.<\/th>/, moduleId);
+    assert.match(html, /<td data-label="No\.">1<\/td>/, moduleId);
+  }
+  const memberHtml = renderAdminModule('members', { data });
+  assert.match(memberHtml, /<td data-label="No\.">2<\/td>/);
+});
+
+test('admin dashboard leaves data refresh to the browser', () => {
+  const html = renderAdminModule('dashboard', { data: makeAdminData() });
+
+  assert.doesNotMatch(html, /data-action="reload-admin-data"/);
+  assert.doesNotMatch(html, /Segarkan Data Supabase/);
+});
+
+test('member and staff rows include their required delete actions', () => {
+  const memberHtml = renderAdminModule('members', { data: makeAdminData({
+    users: [{ id_user: 'MEM-1', role: 'member', memberNumber: 1, nama_lengkap: 'Budi' }],
+  }) });
+  const staffHtml = renderAdminModule('staff', { data: makeAdminData({
+    staff: [{ id: 'PROFILE-1', staffAccountId: 'STAFF-1', name: 'Rina', email: 'rina@example.test', role: 'kasir', status: 'Aktif' }],
+  }) });
+
+  assert.match(memberHtml, /data-action="delete-record" data-module="members"/);
+  assert.match(staffHtml, /data-action="delete-record" data-module="staff"/);
+});
+
+test('member and staff delete actions call their management endpoints', async () => {
+  const deleted = [];
+  const workspace = createAdminWorkspace({
+    members: [{ id: 'MEM-1', profile_id: null, member_number: 1, full_name: 'Member', status: 'aktif' }],
+    staff_accounts: [{ id: 'STAFF-1', profile_id: 'PROFILE-1', full_name: 'Kasir', staff_type: 'kasir', status: 'Aktif' }],
+  });
+  const dataAccess = createDataAccess(workspace, {
+    deleteAdminMember: async ({ memberId }) => { deleted.push(['member', memberId]); return { data: {}, error: null }; },
+    deleteAdminStaff: async ({ profileId, staffAccountId }) => {
+      deleted.push(['staff', profileId, staffAccountId]);
+      return { data: {}, error: null };
+    },
+  });
+  const harness = createAdminHarness(createStorage(), { role: 'super_admin', dataAccess });
+  await harness.ready;
+  for (const [module, id] of [['members', 'MEM-1'], ['staff', 'PROFILE-1']]) {
+    const target = {
+      dataset: { action: 'delete-record', module, id },
+      closest(selector) {
+        if (selector === '[data-action], [data-go-module]') return this;
+        if (selector === '[data-admin-content]') return { querySelector: () => null };
+        return null;
+      },
+    };
+    await harness.listeners.get('click')({ target });
+  }
+
+  assert.deepEqual(deleted, [
+    ['member', 'MEM-1'],
+    ['staff', 'PROFILE-1', 'STAFF-1'],
+  ]);
+});
+
+test('every transaction source row has a delete action for its database table', () => {
+  const html = renderAdminModule('transactions', { data: makeAdminData({
+    serviceTransactions: [{ id_transaksi: 'TRX-1', kode_transaksi: 'TRX-1', id_user: 'MEM-1', jenis_transaksi: 'gym_baru', durasi_bulan: 1, total_bayar: 200000, status: 'menunggu', tgl_transaksi: '2026-12-10' }],
+    serviceSales: [{ id: 'SERVICE-SALE-1', code: 'SS-1', customer: 'Budi', date: '2026-12-10', items: [], total: 200000, status: 'Selesai' }],
+    sales: [{ id: 'SALE-1', code: 'SALE-1', customer: 'Budi', date: '2026-12-10', items: [], total: 5000, status: 'Selesai', cashierId: 'USR-1' }],
+  }) });
+
+  assert.match(html, /<th>No\.<\/th>/);
+  assert.match(html, /data-action="delete-transaction" data-table="service_transactions" data-id="TRX-1"/);
+  assert.match(html, /data-action="delete-transaction" data-table="service_sales" data-id="SERVICE-SALE-1"/);
+  assert.match(html, /data-action="delete-transaction" data-table="sales" data-id="SALE-1"/);
+  assert.deepEqual([...html.matchAll(/<td data-label="No\.">(\d+)<\/td>/g)].map((match) => match[1]), ['1', '2', '3']);
+});
+
+test('transaction delete actions call the typed database delete operation', async () => {
+  const deleted = [];
+  const panel = { querySelector: () => null };
+  const harness = createAdminHarness(createStorage(), {
+    role: 'super_admin',
+    initialModule: 'transactions',
+    panelContents: { transactions: panel },
+    dataAccess: createDataAccess(createAdminWorkspace(), {
+      deleteAdminTransaction: async (table, id) => {
+        deleted.push([table, id]);
+        return { data: null, error: null };
+      },
+    }),
+  });
+  await harness.ready;
+  const target = {
+    dataset: { action: 'delete-transaction', table: 'service_sales', id: 'SALE-1' },
+    closest(selector) {
+      if (selector === '[data-action], [data-go-module]') return this;
+      if (selector === '[data-admin-content]') return panel;
+      return null;
+    },
   };
-  listeners.get('submit')({ target: form, preventDefault() {} });
+  await harness.listeners.get('click')({ target });
 
-  const savedMember = JSON.parse(storage.getItem('users')).find((user) => user.id_user === member.id_user);
-  assert.equal(savedMember.status_akun, 'menunggu');
+  assert.deepEqual(deleted, [['service_sales', 'SALE-1']]);
+});
 
-  form.elements[0].value = '';
-  form.elements[1].value = 'New CRUD Member';
-  form.elements[2].value = 'new-crud-member@maxgym.id';
-  listeners.get('submit')({ target: form, preventDefault() {} });
-  const genericCreatedMember = JSON.parse(storage.getItem('users'))
-    .find((user) => user.email === 'new-crud-member@maxgym.id');
-  assert.equal(genericCreatedMember, undefined);
-  assert.equal(JSON.parse(storage.getItem('users')).some((user) => user.password === 'member123'), false);
+test('CSV import creates QR records for account and operational members and clears password state', async () => {
+  const workspace = createAdminWorkspace();
+  const output = { innerHTML: '', className: '', setAttribute(name, value) { this[name] = value; } };
+  const preview = { innerHTML: '', hidden: true };
+  const submitButton = { disabled: true, textContent: 'Impor baris valid' };
+  const cancelButton = { disabled: false };
+  let submittedRowsAtCall;
+  let submittedRowsReference;
+  const panel = {
+    innerHTML: '',
+    querySelector(selector) {
+      return ({
+        '[data-member-import-preview]': preview,
+        '[data-member-import-results]': output,
+        '[data-member-import-submit]': submitButton,
+        '[data-member-import-file]': fileInput,
+      })[selector] || null;
+    },
+    querySelectorAll: () => [],
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const fileInput = {
+    value: 'members.csv',
+    files: [{
+      text: async () => 'nama_lengkap,no_telepon,tanggal_lahir,email,password\n'
+        + 'Member Operasional,081200000001,1995-02-03,,\n'
+        + 'Member Portal,081200000002,1996-04-05,portal@example.test,portal123\n'
+        + 'Member QR Gagal,081200000003,1997-06-07,,',
+    }],
+    matches: (selector) => selector === '[data-member-import-file]',
+    closest(selector) { return selector === '[data-admin-content]' ? panel : null; },
+  };
+  const form = {
+    matches: (selector) => selector === '[data-member-import-form]',
+    closest(selector) {
+      if (selector === '[data-member-import-form]') return this;
+      return selector === '[data-admin-content]' ? panel : null;
+    },
+    querySelector(selector) {
+      return ({
+        '[data-member-import-submit]': submitButton,
+        '[data-action="cancel-member-import"]': cancelButton,
+        '[data-member-import-file]': fileInput,
+      })[selector] || null;
+    },
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  let failQrInsert = true;
+  const dataAccess = createDataAccess(workspace, {
+    importMembers: async (rows) => {
+      submittedRowsAtCall = JSON.stringify(rows);
+      submittedRowsReference = rows;
+      workspace.members.push({
+        id: 'MEM-OPS', profile_id: null, full_name: 'Member Operasional', status: 'aktif',
+      });
+      workspace.user_profiles.push({
+        id: 'MEM-ACCOUNT', role: 'member', full_name: 'Member Portal', account_status: 'aktif',
+      });
+      workspace.members.push({
+        id: 'MEM-ACCOUNT', profile_id: 'MEM-ACCOUNT', full_name: 'Member Portal', status: 'aktif',
+      });
+      workspace.members.push({
+        id: 'MEM-QR-FAIL', profile_id: null, full_name: 'Member QR Gagal', status: 'aktif',
+      });
+      return {
+        data: [
+          { rowNumber: 2, status: 'success', memberId: 'MEM-OPS', accountType: 'operational' },
+          { rowNumber: 3, status: 'success', memberId: 'MEM-ACCOUNT', accountType: 'account' },
+          { rowNumber: 4, status: 'success', memberId: 'MEM-QR-FAIL', accountType: 'operational' },
+        ],
+        error: null,
+      };
+    },
+    insertAdminRecord: async (table, values) => {
+      if (table === 'qr_codes' && values.member_id === 'MEM-QR-FAIL' && failQrInsert) {
+        failQrInsert = false;
+        return { data: null, error: new Error('qr unavailable') };
+      }
+      const record = { id: `${table}-${workspace[table].length + 1}`, ...values };
+      workspace[table].push(record);
+      return { data: record, error: null };
+    },
+  });
+  const harness = createAdminHarness(createStorage(), {
+    role: 'kasir',
+    initialModule: 'members',
+    panelContents: { members: panel },
+    dataAccess,
+  });
+  await harness.ready;
+
+  await harness.listeners.get('change')({ target: fileInput });
+  assert.equal(submitButton.disabled, false);
+  await harness.listeners.get('submit')({ target: form, preventDefault() {} });
+
+  assert.deepEqual(JSON.parse(submittedRowsAtCall).map(({ rowNumber, email, password }) => ({ rowNumber, email, password })), [
+    { rowNumber: 2, email: '', password: '' },
+    { rowNumber: 3, email: 'portal@example.test', password: 'portal123' },
+    { rowNumber: 4, email: '', password: '' },
+  ]);
+  assert.ok(submittedRowsReference.every((row) => row.password === ''));
+  assert.deepEqual(workspace.qr_codes.map(({ category, member_id }) => ({ category, member_id })), [
+    { category: 'member', member_id: 'MEM-OPS' },
+    { category: 'member', member_id: 'MEM-ACCOUNT' },
+  ]);
+  assert.match(output.innerHTML, /3 member berhasil disimpan/);
+  assert.match(output.innerHTML, /QR gagal dibuat: qr unavailable/);
+  assert.match(panel.innerHTML, /data-id="MEM-QR-FAIL">Buat\/Tampilkan QR/);
+  const retryTarget = {
+    dataset: { action: 'show-qr-record', module: 'members', id: 'MEM-QR-FAIL' },
+    textContent: 'Buat/Tampilkan QR',
+    closest(selector) {
+      if (selector === '[data-action], [data-go-module]') return this;
+      return selector === '[data-admin-content]' ? panel : null;
+    },
+  };
+  const click = harness.listeners.get('click');
+  await click({ target: retryTarget });
+  assert.equal(retryTarget.textContent, 'Tampilkan QR');
+  await click({ target: retryTarget });
+  assert.equal(workspace.qr_codes.filter((record) => record.member_id === 'MEM-QR-FAIL').length, 1);
+  assert.equal(fileInput.value, '');
 });
 
 test('report CSV rows are separated by actual newline characters', async () => {
   const storage = createStorage();
-  const { listeners } = createAdminHarness(storage);
+  const { listeners, ready } = createAdminHarness(storage);
   const container = { querySelector: () => null };
   const target = {
     dataset: { action: 'export-report' },
@@ -814,7 +2798,8 @@ test('report CSV rows are separated by actual newline characters', async () => {
   };
 
   try {
-    listeners.get('click')({ target });
+    await ready;
+    await listeners.get('click')({ target });
     const csv = await exportedBlob.text();
     assert.match(csv, /"Bagian","Nilai"\n/);
     assert.doesNotMatch(csv, /\\n/);
@@ -823,172 +2808,49 @@ test('report CSV rows are separated by actual newline characters', async () => {
   }
 });
 
-test('member module exposes cashier account creation modal and preserves pending queue', () => {
-  const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  app.registerUser({
-    nama_lengkap: 'Pending Tetap', tanggal_lahir: '2000-01-01', email: 'pending-tetap@maxgym.id', no_telepon: '0812', password: 'pending123',
-  }, storage);
-
-  const html = renderAdminModule('members', { storage });
-  assert.match(html, /data-action="open-admin-modal" data-module="members">Tambah Member/);
-  const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
-  assert.match(dashboardHtml, /create-member-form/);
-  assert.match(html, /data-action="approve-registration"/);
-  assert.equal(JSON.parse(storage.getItem('users')).filter((user) => user.status_akun === 'menunggu').length, 1);
-});
-
-test('cashier creation handler creates active member and does not alter member_gym', () => {
-  const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  const memberGym = storage.getItem('member_gym');
-  const member = app.createMemberByCashier({
-    nama_lengkap: 'Member Kasir', email: 'member-kasir@maxgym.id', no_telepon: '08127770000', password: 'kasir123',
-  }, { role: 'kasir', id_user: 'USR-005' }, storage);
-
-  assert.equal(member.status_akun, 'aktif');
-  assert.equal(app.loginMember(member.email, 'kasir123', storage)?.role, 'member');
-  assert.equal(storage.getItem('member_gym'), memberGym);
-});
-
-
-test('cashier member creation success remains visible after modal closes', () => {
-  const storage = createStorage();
-  const app = require('../assets/js/app.js');
-  app.initializeStore(storage);
-  const formListeners = new Map();
-  const mainListeners = new Map();
-  const modal = { hidden: false };
-  const notice = { hidden: true, className: 'admin-notice', textContent: '' };
-  const fields = [
-    { name: 'nama_lengkap', value: 'Modal Member' },
-    { name: 'email', value: 'modal-member@maxgym.id' },
-    { name: 'no_telepon', value: '08128880000' },
-    { name: 'password', value: 'secure123' },
-    { name: 'alamat', value: 'Bandung' },
-  ];
-  const form = {
-    dataset: {},
-    elements: fields,
-    addEventListener: (type, listener) => formListeners.set(type, listener),
-    reset() { this.wasReset = true; },
-  };
-  const main = {
-    dataset: {},
-    addEventListener: (type, listener) => mainListeners.set(type, listener),
-    querySelector: () => null,
-  };
-  const closeButton = { click() { modal.hidden = true; } };
-  const document = {
-    body: { dataset: { page: 'admin-dashboard' } },
+test('generated report preview numbers every row from one', async () => {
+  const preview = { innerHTML: '', hidden: true, setAttribute() {} };
+  const card = {
     querySelector(selector) {
-      if (selector === '#admin-main') return main;
-      if (selector === '#create-member-form') return form;
-      if (selector === '#admin-global-notice') return notice;
-      if (selector === '#create-member-modal [data-bs-dismiss="modal"]') return closeButton;
+      if (selector === '[data-report-date="data-pegawai"]') return { value: '2026-12-10' };
+      if (selector === '[data-report-preview]') return preview;
       return null;
     },
-    querySelectorAll: () => [],
   };
-
-  require('../assets/js/admin.js').initAdminShell({
-    document,
-    storage,
-    app: { ...app, getSession: () => ({ role: 'kasir', id_user: 'USR-005' }), guardAdminRoute: () => null },
-  });
-  formListeners.get('submit')({ preventDefault() {} });
-
-  assert.equal(modal.hidden, true);
-  assert.equal(notice.hidden, false);
-  assert.match(notice.className, /success/);
-  assert.match(notice.textContent, /berhasil didaftarkan/);
-  assert.equal(form.wasReset, true);
-  assert.equal(app.loginMember('modal-member@maxgym.id', 'secure123', storage)?.role, 'member');
-});
-
-test('QR identity persists across initialization until explicitly deleted', () => {
-  const storage = createStorage();
-  const employee = buildDummyAdminData(storage).employees[0];
-  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
-  const first = generateQrForRecord('Pegawai', employee.id, storage);
-
-  assert.equal(first.payload, `MAXGYM:pegawai:${employee.id}`);
-  buildDummyAdminData(storage);
-  assert.deepEqual(getQrRecords('Pegawai', storage).find((record) => record.recordId === employee.id), first);
-  assert.deepEqual(generateQrForRecord('Pegawai', employee.id, storage), first);
-
-  const remaining = getQrRecords('Pegawai', storage).filter((record) => record.recordId !== employee.id);
-  storage.setItem('admin_qr_records', JSON.stringify(remaining));
-  assert.equal(getQrRecords('Pegawai', storage).some((record) => record.recordId === employee.id), false);
-  const replacement = generateQrForRecord('Pegawai', employee.id, storage);
-  assert.notEqual(replacement.id, first.id);
-  assert.equal(replacement.payload, first.payload);
-});
-
-test('QR download archive includes selected category', async () => {
-  const storage = createStorage();
-  const { employees } = buildDummyAdminData(storage);
-  storage.setItem('session', JSON.stringify({ id_user: 'USR-004', role: 'super_admin' }));
-  generateQrForRecord('Pegawai', employees[0].id, storage);
-  const memberId = JSON.parse(storage.getItem('users')).find((user) => user.role === 'member').id_user;
-  generateQrForRecord('Member', memberId, storage);
-  const previousZip = globalThis.JSZip;
-  const previousQrCode = globalThis.QRCode;
-  const previousDocument = globalThis.document;
-  const previousCreateObjectURL = globalThis.URL.createObjectURL;
-  const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
-  const previousSetTimeout = globalThis.setTimeout;
-  const files = [];
-  const revocations = [];
-  const deferred = [];
-  let clicked = false;
-  globalThis.JSZip = class {
-    file(name, contents) { files.push({ name, contents }); }
-    async generateAsync() { return new Blob(['archive']); }
-  };
-  globalThis.QRCode = class {
-    constructor(element, { text }) {
-      element.canvas = { toDataURL: () => `data:image/png;base64,${Buffer.from(text).toString('base64')}` };
-    }
-  };
-  globalThis.QRCode.CorrectLevel = { M: 0 };
-  globalThis.document = {
-    createElement(tag) {
-      if (tag === 'div') return { querySelector(selector) { return selector === 'canvas' ? this.canvas : null; } };
-      return { click() { clicked = true; }, remove() {} };
+  const target = {
+    dataset: { action: 'report-preview', reportType: 'data-pegawai' },
+    closest(selector) {
+      if (selector === '[data-action]') return target;
+      if (selector === '[data-report-card]') return card;
+      return null;
     },
-    body: { appendChild() {} },
   };
-  globalThis.URL.createObjectURL = () => 'blob:qr-archive';
-  globalThis.URL.revokeObjectURL = (url) => revocations.push(url);
-  globalThis.setTimeout = (callback, delay) => { deferred.push({ callback, delay }); return deferred.length; };
+  const harness = createAdminHarness(createStorage(), {
+    workspace: { employees: [{ id: 'EMP-1', nip: '198701', full_name: 'Sari', job_title: 'Pelatih' }] },
+  });
+  await harness.ready;
+  await harness.listeners.get('click')({ target });
 
-  try {
-    await downloadQrArchive('Pegawai', storage);
-    assert.deepEqual(revocations, []);
-    assert.ok(deferred[0]?.delay >= 1000);
-    deferred[0]?.callback();
-    assert.deepEqual(revocations, ['blob:qr-archive']);
-  } finally {
-    globalThis.JSZip = previousZip;
-    globalThis.QRCode = previousQrCode;
-    globalThis.document = previousDocument;
-    globalThis.URL.createObjectURL = previousCreateObjectURL;
-    globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
-    globalThis.setTimeout = previousSetTimeout;
-  }
-
-  assert.equal(clicked, true);
-  assert.ok(files.length > 0);
-  assert.ok(files.every(({ name }) => name.startsWith('pegawai/')));
-  assert.ok(files.some(({ contents }) => String(contents).includes(`MAXGYM:pegawai:${employees[0].id}`)));
+  assert.match(preview.innerHTML, /<th scope="col">No\.<\/th>/);
+  assert.match(preview.innerHTML, /<td>1<\/td>/);
 });
 
-test('report cards expose all nine report types', () => {
-  const storage = createStorage();
-  const html = renderAdminModule('reports', { storage });
+test('attendance reports show checkout completion without exposing the checkout time', () => {
+  const report = buildReport('absen-pegawai', { date: '2026-12-10' }, makeAdminData({
+    employees: [{ id: 'EMP-1', name: 'Sari', title: 'Pelatih' }],
+    employeeAttendance: [{
+      id: 'ATT-1', employeeId: 'EMP-1', date: '2026-12-10', time: '08:15',
+      checkOutTime: '17:45', status: 'Hadir',
+    }],
+  }));
+
+  assert.equal(report.rows[0][3], 'Sudah absen keluar');
+  assert.doesNotMatch(report.rows[0].join(' '), /17:45/);
+});
+
+test('report cards expose all ten report types', () => {
+  const data = makeAdminData();
+  const html = renderAdminModule('reports', { data });
   const reports = [
     ['absen-pegawai', 'Laporan Absen Pegawai'],
     ['absen-member', 'Laporan Absen Member'],
@@ -997,6 +2859,7 @@ test('report cards expose all nine report types', () => {
     ['data-member', 'Laporan Data Member'],
     ['transaksi', 'Laporan Transaksi'],
     ['keuangan', 'Laporan Keuangan'],
+    ['gaji', 'Laporan Gaji'],
     ['keseluruhan', 'Laporan Keseluruhan'],
     ['pencairan-akhir', 'Laporan Pencairan - Laporan Akhir'],
   ];
@@ -1007,13 +2870,173 @@ test('report cards expose all nine report types', () => {
     assert.match(html, new RegExp(`data-report-date="${type}"`));
     assert.match(html, new RegExp(`data-action="report-pdf" data-report-type="${type}"`));
     assert.match(html, new RegExp(`data-action="report-doc" data-report-type="${type}"`));
-    assert.equal(buildReport(type, { date: '2026-12-06' }, storage).title, label);
+    assert.match(html, new RegExp(`data-action="report-preview" data-report-type="${type}"`));
+    assert.match(html, new RegExp(`data-action="report-csv" data-report-type="${type}"`));
+    assert.equal(buildReport(type, { date: '2026-12-06' }, data).title, label);
   });
+});
+
+test('transaction report creates one dated row per service or product item', () => {
+  const report = buildReport('transaksi', { date: '2026-12-07' }, {
+    users: [{ id_user: 'member-1', nama_lengkap: 'Member One' }],
+    serviceTransactions: [{
+      id_transaksi: 'service-1', kode_transaksi: 'TRX-1', id_user: 'member-1',
+      jenis_transaksi: 'pt', total_bayar: 500000, status: 'disetujui', tgl_transaksi: '2026-12-07',
+    }],
+    sales: [{
+      id: 'sale-1', code: 'SALE-1', id_user: 'member-1', date: '2026-12-07', total: 25000,
+      status: 'Selesai', items: [
+        { name: 'Air mineral', quantity: 2, price: 5000, subtotal: 10000 },
+        { name: 'Handuk', quantity: 1, price: 15000, subtotal: 15000 },
+      ],
+    }, {
+      id: 'sale-pending', code: 'PEND-1', date: '2026-12-07', total: 5000,
+      status: 'menunggu', items: [{ name: 'Minuman', quantity: 1, subtotal: 5000 }],
+    }, {
+      id: 'sale-rejected', code: 'REJ-1', date: '2026-12-07', total: 3000,
+      status: 'ditolak', items: [{ name: 'Pesanan ditolak', quantity: 1, subtotal: 3000 }],
+    }],
+  });
+
+  assert.deepEqual(report.columns, ['Kode', 'Jenis', 'Pembeli', 'Tanggal', 'Item', 'Quantity', 'Total', 'Status']);
+  assert.equal(report.rows.length, 5);
+  assert.ok(report.rows.some((row) => row[4] === 'Air mineral' && row[5] === '2' && row[6].replace(/\s/g, '').includes('10.000')));
+  assert.ok(report.rows.some((row) => row[4] === 'Handuk' && row[5] === '1' && row[6].replace(/\s/g, '').includes('15.000')));
+  assert.ok(report.rows.some((row) => row[1] === 'Personal trainer' && row[6].replace(/\s/g, '').includes('500.000')));
+  assert.ok(report.rows.some((row) => row[7] === 'menunggu'));
+  assert.ok(report.rows.some((row) => row[7] === 'ditolak'));
+});
+
+test('finance report dates member income by approval, cashier income by sale, and expenses by date', () => {
+  const report = buildReport('keuangan', { date: '2026-12-08' }, {
+    users: [{ id_user: 'member-1', nama_lengkap: 'Member One' }],
+    serviceTransactions: [{
+      id_transaksi: 'service-1', kode_transaksi: 'TRX-1', id_user: 'member-1',
+      jenis_transaksi: 'gym_baru', total_bayar: 500000, status: 'disetujui',
+      tgl_transaksi: '2026-12-07T10:00:00Z', reviewedAt: '2026-12-07T18:00:00Z',
+    }],
+    sales: [
+      {
+        id: 'member-sale', code: 'MEM-1', id_user: 'member-1', date: '2026-12-07T10:00:00Z',
+        reviewedAt: '2026-12-08T10:00:00Z', total: 25000, status: 'Selesai',
+        items: [{ name: 'Produk member', quantity: 1, price: 25000, subtotal: 25000 }],
+      },
+      {
+        id: 'cashier-sale', code: 'POS-1', date: '2026-12-08T10:00:00Z', total: 30000,
+        status: 'Selesai', cashierId: 'cashier-1',
+        items: [{ name: 'Produk kasir', quantity: 2, price: 15000, subtotal: 30000 }],
+      },
+      {
+        id: 'pending-sale', code: 'PEND-1', date: '2026-12-08T10:00:00Z', total: 90000,
+        status: 'menunggu', items: [{ name: 'Pending', quantity: 1, subtotal: 90000 }],
+      },
+      {
+        id: 'rejected-sale', code: 'REJ-1', date: '2026-12-08T10:00:00Z', total: 80000,
+        status: 'ditolak', items: [{ name: 'Rejected', quantity: 1, subtotal: 80000 }],
+      },
+    ],
+    expenses: [{ id: 'expense-1', date: '2026-12-08', description: 'Listrik', amount: 70000 }],
+    payroll: [
+      { id: 'payroll-paid', period: '2026-12', employee: 'Pegawai A', base: 1000000, bonus: 100000, status: 'Dibayar', paidAt: '2026-12-08T12:00:00Z' },
+      { id: 'payroll-unpaid', period: '2026-12', employee: 'Pegawai B', base: 800000, bonus: 0, status: 'Belum dibayar', paidAt: null },
+    ],
+  });
+
+  assert.equal(report.rows.length, 5);
+  assert.equal(report.rows.filter((row) => row[1] === 'Pemasukan').length, 3);
+  assert.equal(report.rows.filter((row) => row[1] === 'Pengeluaran').length, 2);
+  assert.ok(report.rows.some((row) => row[2].toLowerCase().includes('gym') && row[3].replace(/\s/g, '') === 'Rp500.000'));
+  assert.ok(report.rows.some((row) => row[2].includes('Produk kasir') && row[3].replace(/\s/g, '') === 'Rp30.000'));
+  assert.ok(report.rows.some((row) => row[2] === 'Listrik' && row[4].replace(/\s/g, '') === 'Rp70.000'));
+  assert.ok(report.rows.some((row) => row[2].includes('Pegawai A') && row[4].replace(/\s/g, '') === 'Rp1.100.000'));
+  assert.ok(report.rows.some((row) => row[0] === '2026-12-08' && row[2] === 'Gym baru: Gym baru'));
+  assert.ok(report.rows.every((row) => !row.join(' ').match(/Pending|Pegawai B/)));
+});
+
+test('admin UI copy does not use em dash punctuation', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../assets/js/admin.js'), 'utf8');
+  assert.doesNotMatch(source, /—/);
+});
+
+test('approved guest sales enter revenue reports while pending guest orders stay excluded', () => {
+  const sales = [{
+    id: 'guest-approved', code: 'GUEST-1', guestName: 'Tamu Gym', guestEmail: 'tamu@example.test',
+    date: '2026-12-07T10:00:00Z', reviewedAt: '2026-12-07T11:00:00Z',
+    total: 25000, status: 'Selesai', guestOrder: true,
+    items: [{ name: 'Air mineral', quantity: 1, subtotal: 25000 }],
+  }, {
+    id: 'guest-pending', code: 'GUEST-2', guestName: 'Menunggu', date: '2026-12-07T10:00:00Z',
+    total: 30000, status: 'menunggu', guestOrder: true,
+    items: [{ name: 'Handuk', quantity: 1, subtotal: 30000 }],
+  }];
+  const transactionReport = buildReport('transaksi', { date: '2026-12-07' }, {
+    users: [],
+    serviceTransactions: [],
+    sales,
+  });
+  const report = buildReport('keuangan', { date: '2026-12-07' }, {
+    users: [],
+    serviceTransactions: [],
+    sales,
+    expenses: [],
+    payroll: [],
+  });
+
+  assert.ok(transactionReport.rows.some((row) => row[0] === 'GUEST-1' && row[4] === 'Air mineral' && row[7] === 'Selesai'));
+  assert.ok(transactionReport.rows.some((row) => row[0] === 'GUEST-2' && row[4] === 'Handuk' && row[7] === 'menunggu'));
+  assert.equal(report.rows.filter((row) => row[1] === 'Pemasukan').length, 1);
+  assert.ok(report.rows.some((row) => row[2].includes('Air mineral') && row[3].replace(/\s/g, '') === 'Rp25.000'));
+  assert.ok(report.rows.every((row) => !row.join(' ').includes('Handuk')));
+});
+
+test('monthly payroll report filters the selected period and retains paid state', () => {
+  const report = buildReport('gaji', { month: '2026-12' }, {
+    payroll: [
+      { employee: 'Pegawai A', period: '2026-12', base: 1000000, bonus: 100000, status: 'Dibayar' },
+      { employee: 'Pegawai B', period: '2026-12', base: 800000, bonus: 0, status: 'Belum dibayar' },
+      { employee: 'Pegawai C', period: '2026-11', base: 500000, bonus: 0, status: 'Dibayar' },
+    ],
+  });
+
+  assert.equal(report.period, '2026-12');
+  assert.equal(report.rows.length, 2);
+  assert.deepEqual(report.rows[0].map((cell) => cell.replace(/\s/g, '')), ['PegawaiA', '2026-12', 'Rp1.000.000', 'Rp100.000', 'Rp1.100.000', 'Dibayar']);
+  assert.ok(report.rows.some((row) => row[0] === 'Pegawai B' && row[5] === 'Belum dibayar'));
+});
+
+test('report preview renders in the card without invoking print or download', async () => {
+  const storage = createStorage();
+  const { listeners, ready } = createAdminHarness(storage);
+  let opened = false;
+  const previousOpen = globalThis.open;
+  globalThis.open = () => { opened = true; };
+  const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
+  const card = {
+    querySelector(selector) {
+      if (selector === '[data-report-date="transaksi"]') return { value: '2026-12-07' };
+      if (selector === '[data-report-preview]') return preview;
+      return null;
+    },
+  };
+  const target = {
+    dataset: { action: 'report-preview', reportType: 'transaksi' },
+    closest(selector) { return selector === '[data-action]' ? this : selector === '[data-report-card]' ? card : null; },
+  };
+
+  try {
+    await ready;
+    await listeners.get('click')({ target });
+  } finally {
+    globalThis.open = previousOpen;
+  }
+
+  assert.equal(preview.hidden, false);
+  assert.match(preview.innerHTML, /Kode/);
+  assert.equal(opened, false);
 });
 
 test('gym settings appear in public and admin footers', () => {
   const app = require('../assets/js/app.js');
-  const storage = createStorage();
   const settings = {
     gymName: 'MaxGym Test Hall',
     address: 'Jl. Contoh 10',
@@ -1021,39 +3044,45 @@ test('gym settings appear in public and admin footers', () => {
     email: 'info@maxgym.test',
     openingHours: '07.00-21.00',
   };
-  storage.setItem('admin_settings', JSON.stringify(settings));
-  const defaults = app.getGymSettings(createStorage());
-  assert.equal(defaults.address, 'Jl. Merdeka No. 18, Bandung');
-  assert.equal(defaults.phone, '022-7000-0000');
-  assert.equal(defaults.openingHours, '06:00–22:00');
   const footer = { innerHTML: '', dataset: {} };
   const unrelatedFooter = { innerHTML: 'Unmanaged footer', dataset: {} };
-  app.renderGymFooters({ document: { querySelectorAll: (selector) => selector === 'footer[data-gym-footer]' ? [footer] : [] }, storage });
+  app.renderGymFooters({ document: { querySelectorAll: (selector) => selector === 'footer[data-gym-footer]' ? [footer] : [] }, settings });
 
-  assert.deepEqual(app.getGymSettings(storage), settings);
-  const settingsForm = renderAdminModule('settings', { storage, role: 'admin' });
+  const settingsForm = renderAdminModule('settings', { data: makeAdminData({ settings }), role: 'admin' });
+  const gymNameField = settingsForm.match(/<input[^>]*name="gymName"[^>]*>/)?.[0] || '';
   const emailField = settingsForm.match(/<input[^>]*name="email"[^>]*>/)?.[0] || '';
+  assert.notEqual(gymNameField, '');
   assert.notEqual(emailField, '');
   assert.doesNotMatch(emailField, /\brequired\b/);
-  assert.match(footer.innerHTML, /MaxGym Test Hall/);
+  assert.match(footer.innerHTML, /3DGYM Test Hall/);
+  assert.doesNotMatch(footer.innerHTML.replace(/info@maxgym\.test/gi, ''), /MaxGym/i);
+  assert.match(gymNameField, /value="3DGYM Test Hall"/);
   assert.match(footer.innerHTML, /Jl\. Contoh 10/);
   assert.match(footer.innerHTML, /08000000000/);
   assert.match(footer.innerHTML, /info@maxgym\.test/);
   assert.match(footer.innerHTML, /07\.00-21\.00/);
   assert.equal(unrelatedFooter.innerHTML, 'Unmanaged footer');
+  const pages = ['index.html', 'dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'admin.html', 'admin/index.html', 'admin/dashboard.html', 'produk.html'];
+  pages
+    .forEach((page) => {
+      const html = fs.readFileSync(path.join(__dirname, '..', page), 'utf8')
+      assert.doesNotMatch(html, /MAXGYM|MaxGym/i, `${page} should use the current visible brand`);
+    });
+  assert.match(renderAdminModule('scanner', { data: makeAdminData(), role: 'admin' }), /placeholder="Arahkan scanner ke sini"/);
+  ['dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'produk.html']
+    .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /href="produk\.html"/));
   ['index.html', 'dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'admin/index.html', 'admin/dashboard.html']
     .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /<footer class="app-footer-note[^>]*data-gym-footer/));
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'layanan.html'), 'utf8'), /<footer class="app-footer-note" data-gym-footer role="contentinfo">Bukti pembayaran hanya disimpan sebagai simulasi di browser ini\.<\/footer>/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'layanan.html'), 'utf8'), /<footer class="app-footer-note" data-gym-footer role="contentinfo">Layanan 3DGYM\.<\/footer>/);
 });
 
 test('manual Pencairan-Akhir rows are included in both report datasets', () => {
-  const storage = createStorage();
-  storage.setItem('admin_report_pencairan_akhir', JSON.stringify([{
+  const data = makeAdminData({ reportRows: [{
     id: 'PCA-1', date: '2026-12-06', name: 'Penerima contoh', amount: 125000,
-  }]));
+  }] });
 
-  const finalReport = buildReport('pencairan-akhir', { date: '2026-12-06' }, storage);
-  const overallReport = buildReport('keseluruhan', { date: '2026-12-06' }, storage);
+  const finalReport = buildReport('pencairan-akhir', { date: '2026-12-06' }, data);
+  const overallReport = buildReport('keseluruhan', { date: '2026-12-06' }, data);
   assert.equal(finalReport.rows.length, 1);
   assert.match(finalReport.rows[0].join(' '), /Penerima contoh/);
   assert.match(finalReport.rows[0].join(' '), /125\.000/);
@@ -1061,14 +3090,14 @@ test('manual Pencairan-Akhir rows are included in both report datasets', () => {
 });
 
 test('cashier cannot render staff-account or payroll configuration', () => {
-  const storage = createStorage();
-  assert.equal(renderAdminModule('staff', { storage, role: 'kasir' }), '');
-  assert.equal(renderAdminModule('payroll', { storage, role: 'kasir' }), '');
+  const data = makeAdminData();
+  assert.equal(renderAdminModule('staff', { data, role: 'kasir' }), '');
+  assert.equal(renderAdminModule('payroll', { data, role: 'kasir' }), '');
 });
 
 test('QR archive and report failures are shown as errors', async () => {
   const storage = createStorage();
-  const { listeners } = createAdminHarness(storage);
+  const { listeners, ready } = createAdminHarness(storage);
   const previousZip = globalThis.JSZip;
   const qrNotice = { hidden: true, textContent: '', className: '', setAttribute(name, value) { this[name] = value; } };
   const reportNotice = { hidden: true, textContent: '', className: '', setAttribute(name, value) { this[name] = value; } };
@@ -1092,6 +3121,7 @@ test('QR archive and report failures are shown as errors', async () => {
 
   delete globalThis.JSZip;
   try {
+    await ready;
     await listeners.get('click')({ target: makeTarget('download-qr-archive', qrCard, { category: 'Pegawai' }) });
     await listeners.get('click')({ target: makeTarget('report-pdf', reportCard, { reportType: 'data-member' }) });
   } finally {
@@ -1108,50 +3138,9 @@ test('QR archive and report failures are shown as errors', async () => {
   assert.doesNotMatch(reportNotice.textContent, /berhasil/i);
 });
 
-
-test('Kasir can manage Penjaga QR while unauthorized and missing roles are denied', async () => {
-  const cashierStorage = createStorage();
-  buildDummyAdminData(cashierStorage);
-  cashierStorage.setItem('session', JSON.stringify({ id_user: 'USR-005', role: 'kasir' }));
-  const penjaga = getQrRecords('Penjaga', cashierStorage);
-  assert.ok(penjaga.length > 0);
-  assert.match(renderAdminModule('qr', { storage: cashierStorage, role: 'kasir' }), /QR Penjaga/);
-  assert.equal(generateQrForRecord('Penjaga', penjaga[0].recordId, cashierStorage).payload, penjaga[0].payload);
-
-  const pendingRecords = getQrRecords('Penjaga', cashierStorage).slice(1);
-  cashierStorage.setItem('admin_qr_records', JSON.stringify([
-    ...pendingRecords,
-    ...getQrRecords('Pegawai', cashierStorage),
-    ...getQrRecords('Member', cashierStorage),
-  ]));
-  const cashierHarness = createAdminHarness(cashierStorage, { role: 'kasir' });
-  await cashierHarness.listeners.get('click')({
-    target: { dataset: { action: 'generate-qr-record', category: 'penjaga', id: penjaga[0].recordId }, closest(selector) { return selector === '[data-action]' ? this : null; } },
-  });
-  assert.ok(getQrRecords('Penjaga', cashierStorage).some((record) => record.recordId === penjaga[0].recordId));
-
-  const memberStorage = createStorage();
-  buildDummyAdminData(memberStorage);
-  memberStorage.setItem('session', JSON.stringify({ id_user: 'USR-001', role: 'member' }));
-  assert.throws(() => getQrRecords('Penjaga', memberStorage), /Akses modul QR ditolak/);
-  assert.throws(() => generateQrForRecord('Pegawai', 'EMP-001', memberStorage), /Akses modul QR ditolak/);
-
-  const beforeDeniedAction = getQrRecords('Penjaga', cashierStorage).length;
-  const memberHarness = createAdminHarness(memberStorage, { role: 'member' });
-  memberHarness.listeners.get('click')({
-    target: { dataset: { action: 'generate-qr-record', category: 'penjaga', id: penjaga[0].recordId }, closest(selector) { return selector === '[data-action]' ? this : null; } },
-  });
-  assert.equal(getQrRecords('Penjaga', cashierStorage).length, beforeDeniedAction);
-
-  const guestStorage = createStorage();
-  assert.throws(() => getQrRecords('Pegawai', guestStorage), /Akses modul QR ditolak/);
-  assert.throws(() => generateQrForRecord('Pegawai', 'EMP-001', guestStorage), /Akses modul QR ditolak/);
-  await assert.rejects(downloadQrArchive('Pegawai', guestStorage), /Akses modul QR ditolak/);
-});
-
 test('DOC report download defers object URL revocation', async () => {
   const storage = createStorage();
-  const { listeners, document } = createAdminHarness(storage);
+  const { listeners, document, ready } = createAdminHarness(storage);
   const previousDocument = globalThis.document;
   const previousCreateObjectURL = globalThis.URL.createObjectURL;
   const previousRevokeObjectURL = globalThis.URL.revokeObjectURL;
@@ -1177,6 +3166,7 @@ test('DOC report download defers object URL revocation', async () => {
   };
 
   try {
+    await ready;
     await listeners.get('click')({ target });
     assert.equal(clicked, true);
     assert.deepEqual(revocations, []);
@@ -1188,5 +3178,25 @@ test('DOC report download defers object URL revocation', async () => {
     globalThis.URL.createObjectURL = previousCreateObjectURL;
     globalThis.URL.revokeObjectURL = previousRevokeObjectURL;
     globalThis.setTimeout = previousSetTimeout;
+  }
+});
+
+test('admin login awaits the Supabase-authenticated profile before routing', async () => {
+  const previousApp = globalThis.MaxGymApp;
+  const authenticated = { id_user: 'staff-id', role: 'kasir', nama_lengkap: 'Kasir' };
+  globalThis.MaxGymApp = {
+    login: async (email, password) => {
+      assert.equal(email, 'cashier@example.test');
+      assert.equal(password, 'cashier-password');
+      return authenticated;
+    },
+    normalizeAdminRole: (role) => role === 'kasir' ? 'kasir' : null,
+    logout: async () => {},
+  };
+
+  try {
+    assert.deepEqual(await loginAdmin('cashier@example.test', 'cashier-password', null), authenticated);
+  } finally {
+    globalThis.MaxGymApp = previousApp;
   }
 });
