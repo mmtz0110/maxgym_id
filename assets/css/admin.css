@@ -429,16 +429,17 @@ html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file
 .admin-product-row div { display: grid; gap: 3px; }
 .admin-product-row small { color: #697386; }
 .admin-checkout { display: grid; gap: 12px; margin-top: 16px; }
-.admin-checkout > div { display: flex; justify-content: space-between; color: #475569; }
+.admin-checkout > .admin-cashier-total,
+.admin-checkout > .admin-cashier-change { display: flex; align-items: baseline; justify-content: space-between; color: #475569; }
 .admin-checkout > div strong { color: #111827; font-size: 20px; }
 .admin-period-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .admin-period-filter .admin-field { width: min(240px, 100%); }
-.admin-cashier-paid { display: grid; gap: 8px; }
+.admin-checkout > .admin-cashier-paid,
+.admin-cashier-paid { display: grid; gap: 8px; color: #475569; }
+.admin-cashier-paid > span { font-size: 12px; font-weight: 700; }
 .admin-cashier-paid-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .admin-cashier-paid-options .admin-button { width: 100%; min-width: 0; }
 .admin-cashier-paid .admin-field { width: 100%; }
-.admin-cashier-total,
-.admin-cashier-change { display: flex; align-items: baseline; justify-content: space-between; }
 @media (max-width: 767px) {
   .admin-cashier-paid-options { grid-template-columns: repeat(3, minmax(72px, 1fr)); }
   .admin-cashier-paid-options .admin-button { padding-inline: 8px; white-space: nowrap; }
