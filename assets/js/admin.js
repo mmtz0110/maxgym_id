@@ -418,10 +418,22 @@
   }
 
 
+  function normalizeAttendanceTime(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return '';
+    const match = text.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.,]\d+)?$/);
+    if (!match) return text.split(/[.,]/)[0];
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    const seconds = Number(match[3] || 0);
+    if (hours > 23 || minutes > 59 || seconds > 59) return text.split(/[.,]/)[0];
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
   function localTimestamp(now = new Date()) {
     const date = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
     const dateValue = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    const timeValue = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    const timeValue = normalizeAttendanceTime(`${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`);
     return { date: dateValue, time: timeValue };
   }
 
@@ -715,8 +727,8 @@
       id: row.id,
       employeeId: row.employee_id,
       date: row.attendance_date,
-      time: row.check_in,
-      checkOutTime: row.check_out,
+      time: normalizeAttendanceTime(row.check_in),
+      checkOutTime: normalizeAttendanceTime(row.check_out),
       status: row.status === 'Alpa' ? 'Alfa' : row.status,
       recordSource: row.record_source,
     }));
@@ -724,8 +736,8 @@
       id: row.id,
       memberId: row.member_id,
       date: row.attendance_date,
-      time: row.check_in,
-      checkOutTime: row.check_out,
+      time: normalizeAttendanceTime(row.check_in),
+      checkOutTime: normalizeAttendanceTime(row.check_out),
       status: row.status === 'Alpa' ? 'Alfa' : row.status,
       isPt: row.attendance_type === 'pt',
       recordSource: row.record_source,
@@ -734,8 +746,8 @@
       id: row.id,
       recordId: row.staff_account_id,
       date: row.attendance_date,
-      time: row.check_in,
-      checkOutTime: row.check_out,
+      time: normalizeAttendanceTime(row.check_in),
+      checkOutTime: normalizeAttendanceTime(row.check_out),
       status: row.status,
     }));
     const products = (workspace.products || []).map((product) => ({
@@ -1503,7 +1515,7 @@
   function employeeAttendanceMarkup(data) {
     const rows = data.attendance.map((row, index) => {
       const employee = data.employees.find((entry) => String(entry.id || entry.id_user) === String(row.employeeId));
-      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || 'Tidak tersedia')}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || 'Tidak tersedia')}</td><td data-label="Jam masuk">${escapeHTML(normalizeAttendanceTime(row.time))}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
     }).join('');
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran pegawai. Waktu dibuat otomatis dan tidak dapat diubah.</p></div><div class="admin-section-actions"><button class="admin-button" type="button" data-action="open-employee-attendance">Tambah Absen Pegawai</button><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div></div><div class="admin-filter-row"><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Pegawai</th><th>Jabatan</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="8">Belum ada catatan absensi pegawai.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
@@ -1514,7 +1526,7 @@
     const tableRows = rows.map((row, index) => {
       const member = users.find((user) => String(user.id_user) === String(row.memberId));
       const name = row.name || member?.nama_lengkap || 'Member';
-      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="Jam masuk">${escapeHTML(normalizeAttendanceTime(row.time))}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
     }).join('');
     const lookupOptions = users.map((user) => `<option value="${escapeHTML(user.id_user)}" data-name="${escapeHTML(user.nama_lengkap)}" data-phone="${escapeHTML(user.no_telepon || '')}">${escapeHTML(user.nama_lengkap)} · ${escapeHTML(user.id_user)} · ${escapeHTML(user.no_telepon || 'Tanpa telepon')}</option>`).join('');
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Waktu kehadiran dibuat otomatis dan tidak dapat diubah.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Member</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="7">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
@@ -4524,6 +4536,7 @@
     saveMemberAttendance,
     decodeAttendancePayload,
     recordScanAction,
+    normalizeAttendanceTime,
     openAdminModal,
     closeAdminModal,
   };
