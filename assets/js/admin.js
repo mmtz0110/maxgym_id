@@ -4391,7 +4391,7 @@
             ...(currentAdminData.reportRows || []).filter((row) => row.id !== insertedId),
           ];
           form.reset?.();
-          await renderActive('reports');
+          renderAdminModule('reports', { document: doc, role: session?.role });
           const payoutCard = doc.querySelector('[data-admin-module-panel="reports"] [data-report-card="pencairan-akhir"]');
           setTaskSixNotice(payoutCard, 'Baris pencairan manual tersimpan.', false, '[data-report-notice]');
         }
