@@ -2451,9 +2451,12 @@
     }
   }
 
-  function setNotice(container, message) {
+  function setNotice(container, message, isError = false) {
     const notice = container?.querySelector?.('[data-admin-notice]');
-    if (notice) notice.textContent = message;
+    if (notice) {
+      notice.textContent = message;
+      notice.classList?.toggle?.('admin-notice--error', Boolean(isError));
+    }
   }
 
   async function deleteRejectedProductProof(orderId, path, dataAccess = adminDataAccess()) {
@@ -2528,7 +2531,7 @@
       if (!name || !Number.isFinite(price) || price < 0
         || !Number.isInteger(durationValue) || durationValue < 1
         || !Number.isInteger(gymBonusMonths) || gymBonusMonths < 0
-        || !['gym_activation', 'gym_extension', 'pt'].includes(values.kind)
+        || !['gym_activation', 'gym_extension', 'pt', 'daily_non_member'].includes(values.kind)
         || !['days', 'months'].includes(values.durationUnit)) {
         throw new Error('Lengkapi nama, harga, durasi, dan bonus layanan dengan nilai yang valid.');
       }
@@ -3092,7 +3095,7 @@
           }
         }
       } catch (error) {
-        setNotice(form.closest('[data-admin-content]') || form.closest('#admin-record-modal'), error.message || 'Perubahan gagal disimpan.');
+        setNotice(form.closest('[data-admin-content]') || form.closest('#admin-record-modal'), error.message || 'Perubahan gagal disimpan.', true);
       } finally {
         pendingAdminSubmissions.delete(form);
         form.removeAttribute?.('aria-busy');
