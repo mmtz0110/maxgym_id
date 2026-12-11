@@ -783,6 +783,18 @@
           p_payment_method: input.paymentMethod,
         }));
       },
+      checkoutMixedCashierSale(input = {}) {
+        const mapItems = (items) => (Array.isArray(items) ? items : []).map((item) => ({
+          product_id: item.productId ?? item.product_id,
+          quantity: item.quantity,
+        }));
+        return execute((client) => client.rpc('checkout_mixed_cashier_sale', {
+          p_product_items: mapItems(input.productItems),
+          p_service_items: mapItems(input.serviceItems),
+          p_member_id: input.memberId || null,
+          p_payment_method: input.paymentMethod,
+        }));
+      },
       getMemberProducts() {
         return execute((client) => client
           .from('products')

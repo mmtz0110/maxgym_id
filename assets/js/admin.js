@@ -63,6 +63,7 @@
   const optionalScriptLoads = new WeakMap();
   const memberPhotoPreviewBindings = new WeakMap();
   let attendancePhotoRequestSequence = 0;
+  let memberTablePhotoRequestSequence = 0;
 
   function loadOptionalScript(name, options = {}) {
     const definition = OPTIONAL_ADMIN_SCRIPTS[name];
@@ -960,22 +961,12 @@
     return app.buildReceiptMarkup(transaction, details, 'print');
   }
 
-  function printReceipt(transactionId, data = currentAdminData, windowObject = root) {
-    const transaction = (data.transactions || [])
-      .find((item) => String(item.id) === String(transactionId)
-        || String(item.id_transaksi) === String(transactionId));
+  function printReceiptMarkup(markup, windowObject = root) {
     const documentObject = windowObject?.document || root.document;
-    if (!transaction || !['disetujui', 'Selesai'].includes(transaction.status)
-      || typeof windowObject?.print !== 'function' || !documentObject?.body) return;
-
-    const receipt = buildReceipt(transaction, {
-      gymName: data.settings?.gymName || '3DGYM Performance',
-      member: transaction.customer
-        || data.users?.find((user) => user.id_user === transaction.id_user)?.nama_lengkap,
-    });
+    if (!markup || typeof windowObject?.print !== 'function' || !documentObject?.body) return;
     documentObject.querySelector('[data-admin-print-receipt]')?.remove();
     const receiptContainer = documentObject.createElement('div');
-    receiptContainer.innerHTML = receipt;
+    receiptContainer.innerHTML = markup;
     const receiptElement = receiptContainer.firstElementChild;
     if (!receiptElement) return;
     receiptElement.setAttribute?.('data-admin-print-receipt', 'true');
@@ -984,15 +975,43 @@
     receiptElement.remove();
   }
 
+  function printReceipt(transactionId, data = currentAdminData, windowObject = root) {
+    const transaction = (data.transactions || [])
+      .find((item) => String(item.id) === String(transactionId)
+        || String(item.id_transaksi) === String(transactionId));
+    if (!transaction || !['disetujui', 'Selesai'].includes(transaction.status)) return;
+
+    const receipt = buildReceipt(transaction, {
+      gymName: data.settings?.gymName || '3DGYM Performance',
+      member: transaction.customer
+        || data.users?.find((user) => user.id_user === transaction.id_user)?.nama_lengkap,
+    });
+    printReceiptMarkup(receipt, windowObject);
+  }
+
   function openCashierReceiptModal(transaction, data = currentAdminData, doc = root.document) {
     const modal = doc?.querySelector?.('#cashier-receipt-modal');
     const preview = modal?.querySelector?.('[data-cashier-receipt-preview]');
-    if (!transaction || !modal || !preview) return false;
-    preview.innerHTML = buildReceipt(transaction, {
+    const transactions = (Array.isArray(transaction) ? transaction : [transaction]).filter(Boolean);
+    if (!transactions.length || !modal || !preview) return false;
+    const receiptTransaction = transactions.length === 1 ? transactions[0] : {
+      code: transactions.map((item) => item.code || item.id).join(' + '),
+      date: transactions[0].date,
+      customer: transactions[0].customer,
+      method: transactions[0].method,
+      total: transactions.reduce((sum, item) => sum + Number(item.total || 0), 0),
+      status: 'Selesai',
+      items: transactions.flatMap((item) => item.items || []),
+    };
+    const receiptMarkup = buildReceipt(receiptTransaction, {
       gymName: data.settings?.gymName || '3DGYM Performance',
-      member: transaction.customer || 'Pembeli umum',
+      member: receiptTransaction.customer || 'Pembeli umum',
     });
-    modal.dataset.transactionId = String(transaction.id || transaction.id_transaksi || '');
+    preview.innerHTML = receiptMarkup;
+    modal.dataset.transactionId = transactions.length === 1
+      ? String(transactions[0].id || transactions[0].id_transaksi || '')
+      : '';
+    modal.dataset.receiptMarkup = receiptMarkup;
     const Modal = root.bootstrap?.Modal;
     if (Modal?.getOrCreateInstance) {
       Modal.getOrCreateInstance(modal).show?.();
@@ -1414,8 +1433,16 @@
       staff: data.staff,
     };
     const records = sources[moduleId] || [];
-    const rows = records.map((record, index) => `<tr data-record-row data-search="${escapeHTML(config.columns.map(([key]) => record[key]).join(' ').toLowerCase())}">
+    const rows = records.map((record, index) => {
+      const memberInitials = moduleId === 'members'
+        ? String(record.nama_lengkap || '').trim().split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+        : '';
+      const photoCell = moduleId === 'members'
+        ? `<td data-label="Foto"><span class="admin-member-table-photo" data-member-photo="${escapeHTML(record.id_user || record.id || '')}"${record.profileImagePath ? ` data-photo-path="${escapeHTML(record.profileImagePath)}"` : ''}><span class="admin-member-table-initials" data-member-initials="${escapeHTML(memberInitials)}" aria-label="Inisial ${escapeHTML(record.nama_lengkap || 'member')}">${escapeHTML(memberInitials)}</span></span></td>`
+        : '';
+      return `<tr data-record-row data-search="${escapeHTML(config.columns.map(([key]) => record[key]).join(' ').toLowerCase())}">
       <td data-label="No.">${index + 1}</td>
+      ${photoCell}
       ${config.columns.map(([key, label, format]) => {
         const expired = key === 'expirationDate' && record.expirationDate && record.expirationDate < localDate();
         const value = key === 'memberNumber'
@@ -1429,8 +1456,10 @@
       <td data-label="Aksi" class="admin-row-actions">${['employees', 'members', 'staff'].includes(moduleId)
         ? `<button class="admin-button admin-button--quiet" type="button" data-action="show-qr-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user)}">${moduleId === 'members' && !(data.qrRecords || []).some((qr) => qr.categoryKey === 'member' && String(qr.recordId) === String(record.id_user)) ? 'Buat/Tampilkan QR' : 'Tampilkan QR'}</button>`
         : ''}<button class="admin-button admin-button--quiet" type="button" data-action="edit-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user || record.staffAccountId)}">Ubah</button><button class="admin-button admin-button--danger" type="button" data-action="delete-record" data-module="${moduleId}" data-id="${escapeHTML(record.id || record.id_user || record.staffAccountId)}">Hapus</button></td>
-    </tr>`).join('');
-    const columns = `<th scope="col">No.</th>${config.columns.map(([, label]) => `<th scope="col">${escapeHTML(label)}</th>`).join('')}`;
+    </tr>`;
+    }).join('');
+    const photoColumn = moduleId === 'members' ? '<th scope="col">Foto</th>' : '';
+    const columns = `<th scope="col">No.</th>${photoColumn}${config.columns.map(([, label]) => `<th scope="col">${escapeHTML(label)}</th>`).join('')}`;
     const addLabels = {
       employees: 'Tambah Pegawai', members: 'Daftarkan Member', products: 'Tambah Produk',
       expenses: 'Tambah Pengeluaran', payroll: 'Tambah Gaji', staff: 'Tambah Petugas',
@@ -1441,7 +1470,7 @@
       : `<button class="admin-button" type="button" data-action="open-admin-modal" data-module="${moduleId}">${addLabels[moduleId]}</button>`;
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><div class="admin-section-actions">${addActions}</div></div>${importMarkup}
       <label class="admin-search"><span>Cari data</span><input class="form-control" type="search" data-table-search placeholder="Cari nama, kategori, atau status"></label>
-      <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + 2}">Belum ada data. Pilih ${escapeHTML(addLabels[moduleId].toLowerCase())} untuk mulai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+      <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + (moduleId === 'members' ? 3 : 2)}">Belum ada data. Pilih ${escapeHTML(addLabels[moduleId].toLowerCase())} untuk mulai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
   function serviceOfferingKindLabel(kind) {
@@ -1485,10 +1514,10 @@
     const tableRows = rows.map((row, index) => {
       const member = users.find((user) => String(user.id_user) === String(row.memberId));
       const name = row.name || member?.nama_lengkap || 'Member';
-      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="ID Member">${escapeHTML(row.memberId)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
+      return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="Jam masuk">${escapeHTML(row.time)}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
     }).join('');
     const lookupOptions = users.map((user) => `<option value="${escapeHTML(user.id_user)}" data-name="${escapeHTML(user.nama_lengkap)}" data-phone="${escapeHTML(user.no_telepon || '')}">${escapeHTML(user.nama_lengkap)} · ${escapeHTML(user.id_user)} · ${escapeHTML(user.no_telepon || 'Tanpa telepon')}</option>`).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Waktu kehadiran dibuat otomatis dan tidak dapat diubah.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Member</th><th>ID Member</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="8">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Waktu kehadiran dibuat otomatis dan tidak dapat diubah.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Member</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="7">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
   }
 
 
@@ -1679,7 +1708,7 @@
       ['qris', 'QRIS'],
       ['gesek_tunai', 'Gesek Tunai'],
     ].map(([value, label]) => `<option value="${value}"${cashierPaymentMethod === value ? ' selected' : ''}>${label}</option>`).join('');
-    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan atau produk F&amp;B. Keranjang hanya dapat berisi satu kategori transaksi.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>Transaksi kasir tersimpan terpisah dari antrean pembayaran member.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
+    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan gym atau produk F&amp;B. Keduanya dapat digabung di keranjang.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>F&amp;B dan layanan dicatat pada riwayat transaksinya masing-masing.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
   }
 
   function transactionsMarkup(data) {
@@ -1789,7 +1818,7 @@
         ? data.reportRows.filter((row) => reportDateMatches(row, selectedPeriod)) : [];
       const manualForm = definition.type === 'pencairan-akhir' ? `<form class="admin-pencairan-form" data-pencairan-form><label class="admin-field"><span>Tanggal pencairan</span><input class="form-control" name="date" type="date" value="${today}" data-payout-date required></label><label class="admin-field"><span>Nama</span><input class="form-control" name="name" type="text" required></label><label class="admin-field"><span>Jumlah (Rp)</span><input class="form-control" name="amount" type="number" min="0" step="1" required></label><label class="admin-field"><span>Metode bayar</span><select class="form-select" name="method"><option value="tunai">Tunai</option><option value="transfer">Transfer</option></select></label><button class="admin-button" type="submit">Tambah baris manual</button></form><div class="admin-pencairan-rows">${manualRows.map((row) => `<div class="admin-pencairan-row"><span>${escapeHTML(row.name)}</span><strong>${formatMoney(row.amount)}</strong><button class="admin-button admin-button--danger" type="button" data-action="delete-pencairan-row" data-id="${escapeHTML(row.id)}">Hapus</button></div>`).join('') || '<p class="admin-empty">Belum ada baris pencairan untuk periode ini.</p>'}</div>` : '';
       const emptyState = report.rows.length ? '' : '<p class="admin-empty">Belum ada data untuk periode ini. Pilih periode lain atau tambahkan data melalui modul terkait.</p>';
-      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${escapeHTML(report.periodLabel)}</p></div></div><div class="admin-report-period-controls"><label class="admin-field" for="report-period-type-${definition.type}"><span>Periode</span><select class="form-select" id="report-period-type-${definition.type}" data-report-period-type="${definition.type}" data-report-type="${definition.type}"><option value="daily"${defaultPeriodType === 'daily' ? ' selected' : ''}>Harian</option><option value="weekly"${defaultPeriodType === 'weekly' ? ' selected' : ''}>Mingguan</option><option value="monthly"${defaultPeriodType === 'monthly' ? ' selected' : ''}>Bulanan</option></select></label><label class="admin-field" for="report-date-${definition.type}"><span>Tanggal/Bulan acuan</span><input class="form-control" id="report-date-${definition.type}" type="${defaultPeriodType === 'monthly' ? 'month' : 'date'}" value="${period}" data-report-date="${definition.type}"></label></div>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-preview" data-report-type="${definition.type}">Tampilkan laporan</button><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button><button class="admin-button admin-button--quiet" type="button" data-action="report-csv" data-report-type="${definition.type}">Unduh CSV</button></div><div class="admin-report-preview" data-report-preview role="region" aria-live="polite" hidden></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
+      return `<article class="admin-surface admin-report-card" data-report-card="${definition.type}"><div class="admin-section-heading"><div><h2>${definition.title}</h2><p>Periode: ${escapeHTML(report.periodLabel)}</p></div></div><div class="admin-report-period-controls"><label class="admin-field" for="report-period-type-${definition.type}"><span>Periode</span><select class="form-select" id="report-period-type-${definition.type}" data-report-period-type="${definition.type}" data-report-type="${definition.type}"><option value="daily"${defaultPeriodType === 'daily' ? ' selected' : ''}>Harian</option><option value="weekly"${defaultPeriodType === 'weekly' ? ' selected' : ''}>Mingguan</option><option value="monthly"${defaultPeriodType === 'monthly' ? ' selected' : ''}>Bulanan</option></select></label><label class="admin-field" for="report-date-${definition.type}"><span>Tanggal/Bulan acuan</span><input class="form-control" id="report-date-${definition.type}" type="${defaultPeriodType === 'monthly' ? 'month' : 'date'}" value="${period}" data-report-date="${definition.type}"></label></div>${emptyState}${manualForm}<div class="admin-report-card__actions"><button class="admin-button" type="button" data-action="report-preview" data-report-type="${definition.type}">Tampilkan laporan</button><button class="admin-button" type="button" data-action="report-pdf" data-report-type="${definition.type}">PDF / Cetak</button><button class="admin-button admin-button--quiet" type="button" data-action="report-doc" data-report-type="${definition.type}">Unduh DOC</button><button class="admin-button admin-button--quiet" type="button" data-action="report-csv" data-report-type="${definition.type}">Unduh CSV</button></div><p class="admin-report-notice" data-report-notice role="status" aria-live="polite" hidden></p></article>`;
     }).join('');
     return `<div class="admin-report-grid"><header class="admin-report-intro"><h2>Generate Laporan</h2><p>Setiap jenis laporan memiliki tanggal dan keluaran sendiri. PDF memakai dialog cetak browser, DOC kompatibel dengan Microsoft Word.</p></header>${cards}</div>`;
   }
@@ -2222,6 +2251,31 @@
     finally { try { await scanner?.clear?.(); } catch { /* Image scanning already releases its preview. */ } }
   }
 
+  async function hydrateMemberTablePhotos(panel, doc) {
+    if (!panel?.querySelectorAll) return;
+    const requestSequence = ++memberTablePhotoRequestSequence;
+    const photos = Array.from(panel.querySelectorAll('[data-member-photo][data-photo-path]'));
+    await Promise.all(photos.map(async (photo) => {
+      const path = photo.getAttribute?.('data-photo-path');
+      if (!path) return;
+      try {
+        const signed = unwrapAdminResult(await adminDataAccess().createMemberProfileImageUrl(path));
+        if (requestSequence !== memberTablePhotoRequestSequence || typeof signed?.url !== 'string' || !signed.url) return;
+        const image = doc?.createElement?.('img') || root.document?.createElement?.('img');
+        if (!image) return;
+        image.src = signed.url;
+        image.alt = `Foto profil ${photo.getAttribute('data-member-photo') || 'member'}`;
+        image.width = 48;
+        image.height = 48;
+        image.loading = 'lazy';
+        image.className = 'admin-member-table-image';
+        photo.replaceChildren?.(image);
+      } catch {
+        if (requestSequence !== memberTablePhotoRequestSequence) return;
+      }
+    }));
+  }
+
   function renderAdminModule(moduleId, options = {}) {
     if (!isValidAdminModule(moduleId)) return '';
     if (options.role && !canAccessAdminModule(options.role, moduleId)) return '';
@@ -2244,6 +2298,7 @@
     if (panel) {
       panel.innerHTML = html;
       if (moduleId === 'scanner') panel.querySelector?.('[data-scanner-hid-input]')?.focus?.();
+      if (moduleId === 'members') hydrateMemberTablePhotos(panel, doc);
       if (moduleId === 'qr') renderQrPreviews(panel, doc);
       if (moduleId === 'reports') {
         const intro = panel.querySelector('.admin-report-intro');
@@ -3273,10 +3328,6 @@
       } else if (action === 'cart-add') {
         const product = currentAdminData.products.find((item) => item.id === id);
         if (!product || product.productType !== 'product' || product.status !== 'Aktif' || Number(product.stock) < 1) return;
-        if (cashierCart.some((item) => item.kind !== 'product')) {
-          setNotice(currentContainer, 'Keranjang layanan tidak dapat dicampur dengan produk F&B. Selesaikan atau kosongkan keranjang terlebih dahulu.');
-          return;
-        }
         const cartKey = `product:${id}`;
         const inCart = cashierCart.find((item) => item.cartKey === cartKey);
         if (inCart) {
@@ -3287,10 +3338,6 @@
       } else if (action === 'service-cart-add') {
         const product = currentAdminData.products.find((item) => String(item.id) === String(id));
         if (!product || product.productType !== 'service' || product.status !== 'Aktif') return;
-        if (cashierCart.some((item) => item.kind !== 'service')) {
-          setNotice(currentContainer, 'Keranjang produk F&B tidak dapat dicampur dengan layanan Gym / PT. Selesaikan atau kosongkan keranjang terlebih dahulu.');
-          return;
-        }
         const isGymOffer = ['gym_activation', 'gym_extension'].includes(product.serviceKind);
         const existingGymOffer = cashierCart.some((item) => ['gym_activation', 'gym_extension'].includes(item.serviceKind));
         if (isGymOffer && existingGymOffer && !cashierCart.some((item) => item.cartKey === `service:${id}`)) {
@@ -3315,35 +3362,32 @@
           const method = currentContainer.querySelector('[data-cashier-method]')?.value || cashierPaymentMethod;
           cashierMemberId = memberId || '';
           cashierPaymentMethod = method;
-          if (cashierCart[0].kind === 'service' && !memberId) {
+          const productItems = cashierCart
+            .filter((item) => item.kind === 'product')
+            .map((item) => ({ productId: item.id, quantity: item.quantity }));
+          const serviceItems = cashierCart
+            .filter((item) => item.kind === 'service')
+            .map((item) => ({ productId: item.id, quantity: item.quantity }));
+          if (serviceItems.length && !memberId) {
             throw new Error('Pilih member untuk membeli layanan Gym atau Personal Trainer.');
           }
-          let saleId;
-          let saleCode;
-          if (cashierCart[0].kind === 'service') {
-            const result = unwrapAdminResult(await adminDataAccess().checkoutServiceOfferings({
-              items: cashierCart.map((item) => ({ productId: item.id, quantity: item.quantity })),
-              memberId,
-              paymentMethod: method,
-            }));
-            saleId = result?.service_sale_id || result?.serviceSaleId;
-            saleCode = result?.code;
-          } else {
-            saleId = unwrapAdminResult(await adminDataAccess().checkoutProductSale({
-              items: cashierCart.map((item) => ({ productId: item.id, quantity: item.quantity })),
-              memberId,
-              paymentMethod: method,
-            }));
-          }
+          const result = unwrapAdminResult(await adminDataAccess().checkoutMixedCashierSale({
+            productItems,
+            serviceItems,
+            memberId,
+            paymentMethod: method,
+          }));
           cashierCart = [];
           cashierMemberId = '';
           cashierPaymentMethod = 'tunai';
           await renderActive('cashier');
-          const sale = [...currentAdminData.serviceSales, ...currentAdminData.sales]
-            .find((item) => item.id === saleId || item.code === saleCode);
+          const saleIds = [result?.sale_id, result?.service_sale_id].filter(Boolean).map(String);
+          const sales = [...currentAdminData.serviceSales, ...currentAdminData.sales]
+            .filter((item) => saleIds.includes(String(item.id)));
           const cashierContent = (options.document || root.document).querySelector('[data-admin-module-panel="cashier"] [data-admin-content]');
-          if (sale) openCashierReceiptModal(sale, currentAdminData, options.document || root.document);
-          setNotice(cashierContent, sale ? `Transaksi ${sale.code} berhasil disimpan.` : 'Transaksi berhasil disimpan.');
+          if (sales.length) openCashierReceiptModal(sales, currentAdminData, options.document || root.document);
+          const saleCodes = sales.map((item) => item.code).filter(Boolean).join(' dan ');
+          setNotice(cashierContent, saleCodes ? `Transaksi ${saleCodes} berhasil disimpan.` : 'Transaksi berhasil disimpan.');
         } catch (error) {
           setNotice(currentContainer, error.message || 'Transaksi kasir gagal disimpan.');
         }
@@ -3355,7 +3399,8 @@
         printReceipt(id, currentAdminData);
       } else if (action === 'print-cashier-receipt') {
         const receiptModal = (options.document || root.document).querySelector('#cashier-receipt-modal');
-        printReceipt(receiptModal?.dataset.transactionId, currentAdminData);
+        if (receiptModal?.dataset.receiptMarkup) printReceiptMarkup(receiptModal.dataset.receiptMarkup);
+        else printReceipt(receiptModal?.dataset.transactionId, currentAdminData);
       } else if (action === 'export-report') {
         const approved = currentAdminData.transactions
           .filter((item) => item.status === 'disetujui' || item.status === 'Selesai');
@@ -4402,12 +4447,20 @@
           }
           const report = buildReport(type, filters, currentAdminData);
           if (action === 'report-preview') {
-            const preview = card.querySelector('[data-report-preview]');
-            if (!preview) throw new Error('Area pratinjau laporan tidak tersedia.');
+            const reportModal = doc.querySelector('#admin-report-modal');
+            const modalTitle = reportModal?.querySelector('[data-report-modal-title]');
+            const modalContent = reportModal?.querySelector('[data-report-modal-content]');
+            if (!reportModal || !modalTitle || !modalContent) throw new Error('Popup laporan tidak tersedia.');
             const previewClass = report.finance ? ' admin-report-preview__table--finance' : '';
-            preview.innerHTML = `<div class="admin-report-preview__table${previewClass}">${reportTable(report)}</div>`;
-            preview.hidden = false;
-            preview.setAttribute?.('aria-label', `${report.title}, periode ${report.periodLabel || report.period}`);
+            modalTitle.textContent = `${report.title} · ${report.periodLabel || report.period}`;
+            modalContent.innerHTML = `<div class="admin-report-preview__table${previewClass}" aria-label="${escapeHTML(`${report.title}, periode ${report.periodLabel || report.period}`)}">${reportTable(report)}</div>`;
+            const Modal = root.bootstrap?.Modal;
+            if (Modal?.getOrCreateInstance) Modal.getOrCreateInstance(reportModal).show?.();
+            else {
+              reportModal.classList?.add('show');
+              reportModal.setAttribute?.('aria-hidden', 'false');
+              if (reportModal.style) reportModal.style.display = 'block';
+            }
           } else if (action === 'report-pdf') openReportPrint(report);
           else if (action === 'report-doc') downloadReportDoc(report);
           else downloadReportCsv(report);
