@@ -425,10 +425,15 @@ html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file
 .admin-period-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .admin-period-filter .admin-field { width: min(240px, 100%); }
 .admin-cashier-paid { display: grid; gap: 8px; }
-.admin-cashier-paid-options { display: flex; flex-wrap: wrap; gap: 8px; }
-.admin-cashier-paid-options .admin-button { flex: 1 1 96px; }
+.admin-cashier-paid-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.admin-cashier-paid-options .admin-button { width: 100%; min-width: 0; }
 .admin-cashier-paid .admin-field { width: 100%; }
+.admin-cashier-total,
 .admin-cashier-change { display: flex; align-items: baseline; justify-content: space-between; }
+@media (max-width: 767px) {
+  .admin-cashier-paid-options { grid-template-columns: repeat(3, minmax(72px, 1fr)); }
+  .admin-cashier-paid-options .admin-button { padding-inline: 8px; white-space: nowrap; }
+}
 .admin-qr-controls { align-items: end; margin-bottom: 18px; }
 .admin-qr-controls .admin-field { flex: 1; min-width: 220px; }
 .admin-qr-output { display: grid; justify-items: start; gap: 10px; padding: 20px; border: 1px dashed #b9c3d0; border-radius: 8px; background: #f8fafc; }
