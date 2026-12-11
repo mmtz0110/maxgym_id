@@ -89,6 +89,45 @@ function createMemberPhotoFixture(type = 'image/png') {
   return new Blob(['image fixture'], { type });
 }
 
+function createPhotoPreviewTarget(target = {}) {
+  const listeners = new Map();
+  target.addEventListener = (type, listener) => {
+    const callbacks = listeners.get(type) || [];
+    callbacks.push(listener);
+    listeners.set(type, callbacks);
+  };
+  target.removeEventListener = (type, listener) => {
+    listeners.set(type, (listeners.get(type) || []).filter((callback) => callback !== listener));
+  };
+  target.dispatch = (type, event = {}) => {
+    for (const listener of listeners.get(type) || []) listener({ ...event, target });
+  };
+  target.removeAttribute = (name) => {
+    if (name === 'src') delete target.src;
+    else delete target[name];
+  };
+  return target;
+}
+
+async function withMemberPhotoPreviewUrls(callback) {
+  const previousCreateObjectURL = URL.createObjectURL;
+  const previousRevokeObjectURL = URL.revokeObjectURL;
+  const created = [];
+  const revoked = [];
+  URL.createObjectURL = (file) => {
+    const url = `blob:member-preview-${created.length + 1}`;
+    created.push({ file, url });
+    return url;
+  };
+  URL.revokeObjectURL = (url) => revoked.push(url);
+  try {
+    await callback({ created, revoked });
+  } finally {
+    URL.createObjectURL = previousCreateObjectURL;
+    URL.revokeObjectURL = previousRevokeObjectURL;
+  }
+}
+
 test('admin workspace maps profile photo paths for account and operational members', () => {
   const accountId = 'account-profile-id';
   const accountMemberId = 'account-member-id';
@@ -305,6 +344,176 @@ test('member registration photo picker has a visible label and accepts optional 
 
   assert.match(html, /<label[^>]*for="create-member-profile-image"[^>]*><span>Foto profil \(opsional\)<\/span>/);
   assert.match(html, /<input[^>]*id="create-member-profile-image"[^>]*type="file"[^>]*accept="image\/\*"/);
+  assert.match(html, /<img[^>]*id="create-member-profile-image-preview"[^>]*alt="Pratinjau foto profil member"[^>]*width="96"[^>]*height="96"[^>]*hidden/);
+});
+
+test('member registration previews selected images and revokes URLs when replaced or cleared without uploading', async () => {
+  const input = createPhotoPreviewTarget({ files: [] });
+  const preview = createPhotoPreviewTarget({ hidden: true });
+  const form = createPhotoPreviewTarget({
+    dataset: {},
+    elements: [],
+    querySelector(selector) {
+      return {
+        '#create-member-profile-image': input,
+        '#create-member-profile-image-preview': preview,
+        '[name="profile_image"]': input,
+      }[selector] || null;
+    },
+    reset() { this.dispatch('reset'); },
+  });
+  const modal = createPhotoPreviewTarget({});
+  let uploadCalls = 0;
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberModal: modal,
+    createMemberProfileImageInput: input,
+    createMemberProfileImagePreview: preview,
+    dataAccess: createDataAccess(createAdminWorkspace(), {
+      uploadMemberProfileImage: async () => { uploadCalls += 1; return { data: { path: 'MEM-1/profile.webp' }, error: null }; },
+    }),
+  });
+
+  await withMemberPhotoPreviewUrls(async ({ created, revoked }) => {
+    await harness.ready;
+    const firstFile = createMemberPhotoFixture('image/png');
+    input.files = [firstFile];
+    input.dispatch('change');
+    assert.equal(preview.hidden, false);
+    assert.equal(preview.src, 'blob:member-preview-1');
+    assert.equal(created[0].file, firstFile);
+
+    input.files = [createMemberPhotoFixture('image/jpeg')];
+    input.dispatch('change');
+    assert.deepEqual(revoked, ['blob:member-preview-1']);
+    assert.equal(preview.src, 'blob:member-preview-2');
+
+    input.files = [];
+    input.dispatch('change');
+    assert.deepEqual(revoked, ['blob:member-preview-1', 'blob:member-preview-2']);
+    assert.equal(preview.hidden, true);
+    assert.equal(preview.src, undefined);
+    assert.equal(uploadCalls, 0);
+  });
+});
+
+test('invalid member registration image selection clears the previous preview', async () => {
+  const input = createPhotoPreviewTarget({ files: [] });
+  const preview = createPhotoPreviewTarget({ hidden: true });
+  const form = createPhotoPreviewTarget({
+    dataset: {},
+    elements: [],
+    querySelector(selector) {
+      return {
+        '#create-member-profile-image': input,
+        '#create-member-profile-image-preview': preview,
+      }[selector] || null;
+    },
+    reset() { this.dispatch('reset'); },
+  });
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberModal: createPhotoPreviewTarget({}),
+    createMemberProfileImageInput: input,
+    createMemberProfileImagePreview: preview,
+  });
+
+  await withMemberPhotoPreviewUrls(async ({ revoked }) => {
+    await harness.ready;
+    input.files = [createMemberPhotoFixture('image/png')];
+    input.dispatch('change');
+    input.files = [createMemberPhotoFixture('application/pdf')];
+    input.dispatch('change');
+    assert.deepEqual(revoked, ['blob:member-preview-1']);
+    assert.equal(preview.hidden, true);
+    assert.equal(preview.src, undefined);
+  });
+});
+
+test('member registration reset and modal close revoke the active preview URL', async () => {
+  const input = createPhotoPreviewTarget({ files: [] });
+  const preview = createPhotoPreviewTarget({ hidden: true });
+  const form = createPhotoPreviewTarget({
+    dataset: {},
+    elements: [],
+    querySelector(selector) {
+      return {
+        '#create-member-profile-image': input,
+        '#create-member-profile-image-preview': preview,
+      }[selector] || null;
+    },
+    reset() { this.dispatch('reset'); },
+  });
+  const modal = createPhotoPreviewTarget({});
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberModal: modal,
+    createMemberProfileImageInput: input,
+    createMemberProfileImagePreview: preview,
+  });
+
+  await withMemberPhotoPreviewUrls(async ({ revoked }) => {
+    await harness.ready;
+    input.files = [createMemberPhotoFixture()];
+    input.dispatch('change');
+    form.reset();
+    assert.deepEqual(revoked, ['blob:member-preview-1']);
+    assert.equal(preview.hidden, true);
+
+    input.files = [createMemberPhotoFixture()];
+    input.dispatch('change');
+    modal.dispatch('hidden.bs.modal');
+    assert.deepEqual(revoked, ['blob:member-preview-1', 'blob:member-preview-2']);
+    assert.equal(preview.hidden, true);
+  });
+});
+
+test('fallback member modal close releases the preview without disabling later selections', async () => {
+  const input = createPhotoPreviewTarget({ files: [] });
+  const preview = createPhotoPreviewTarget({ hidden: true });
+  const form = createPhotoPreviewTarget({
+    dataset: {},
+    elements: [],
+    querySelector(selector) {
+      return {
+        '#create-member-profile-image': input,
+        '#create-member-profile-image-preview': preview,
+      }[selector] || null;
+    },
+    reset() { this.dispatch('reset'); },
+  });
+  const modal = createPhotoPreviewTarget({});
+  const harness = createAdminHarness(createStorage(), {
+    createMemberForm: form,
+    createMemberModal: modal,
+    createMemberProfileImageInput: input,
+    createMemberProfileImagePreview: preview,
+  });
+  const previousBootstrap = Object.getOwnPropertyDescriptor(global, 'bootstrap');
+  delete global.bootstrap;
+
+  try {
+    await withMemberPhotoPreviewUrls(async ({ revoked }) => {
+      await harness.ready;
+      assert.equal(openAdminModal('members'), true);
+      input.files = [createMemberPhotoFixture()];
+      input.dispatch('change');
+      assert.equal(closeAdminModal(), true);
+      assert.deepEqual(revoked, ['blob:member-preview-1']);
+      assert.equal(preview.hidden, true);
+
+      assert.equal(openAdminModal('members'), true);
+      input.files = [createMemberPhotoFixture()];
+      input.dispatch('change');
+      assert.equal(preview.hidden, false);
+      assert.equal(preview.src, 'blob:member-preview-2');
+      assert.equal(closeAdminModal(), true);
+      assert.deepEqual(revoked, ['blob:member-preview-1', 'blob:member-preview-2']);
+    });
+  } finally {
+    if (previousBootstrap) Object.defineProperty(global, 'bootstrap', previousBootstrap);
+    else delete global.bootstrap;
+  }
 });
 
 function createDataAccess(workspace, overrides = {}) {
@@ -377,10 +586,14 @@ function createAdminHarness(storage, documentOptions = {}) {
       if (selector === '#admin-main') return main;
       if (selector === '[data-admin-theme-toggle]') return themeToggle;
       if (selector === '#create-member-form') return documentOptions.createMemberForm || null;
+      if (selector === '#create-member-modal') return documentOptions.createMemberModal || null;
+      if (selector === '#create-member-profile-image') return documentOptions.createMemberProfileImageInput || null;
+      if (selector === '#create-member-profile-image-preview') return documentOptions.createMemberProfileImagePreview || null;
       if (selector === '#create-member-message') return documentOptions.createMemberMessage || null;
       if (selector === '#admin-global-notice') return documentOptions.adminGlobalNotice || null;
       if (selector === '#create-member-modal [data-bs-dismiss="modal"]') return documentOptions.createMemberModalClose || null;
       if (selector === '#cashier-receipt-modal') return documentOptions.cashierReceiptModal || null;
+      if (selector === '#admin-report-modal') return documentOptions.reportModal || null;
       if (selector === '#qr-viewer-modal') return documentOptions.qrViewerModal || null;
       if (selector === '[data-admin-module-panel]:not([hidden])') {
         return Object.values(panels).find((panel) => !panel.hidden) || null;
@@ -413,6 +626,28 @@ function createAdminHarness(storage, documentOptions = {}) {
     location: documentOptions.location,
   });
   return { listeners, main, document, ready, workspace, dataAccess, themeToggle };
+}
+
+function createReportModal() {
+  const title = { textContent: '' };
+  const content = { innerHTML: '' };
+  const classes = new Set();
+  return {
+    dataset: {},
+    style: {},
+    classList: {
+      add(name) { classes.add(name); },
+      contains(name) { return classes.has(name); },
+    },
+    setAttribute() {},
+    querySelector(selector) {
+      if (selector === '[data-report-modal-title]') return title;
+      if (selector === '[data-report-modal-content]') return content;
+      return null;
+    },
+    title,
+    content,
+  };
 }
 
 function createRegistrationQrViewerModal() {
@@ -947,6 +1182,35 @@ test('record module forms are hidden until add action', () => {
   assert.doesNotMatch(settingsHtml, /data-action="open-admin-modal"/);
 });
 
+test('service product form offers Harian (non-member) as a service kind', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../assets/js/admin.js'), 'utf8');
+  assert.match(source, /\['daily_non_member', 'Harian \(non-member\)'\]/);
+});
+
+test('transactions table exposes a date filter and daily non-member service option', () => {
+  const data = makeAdminData({
+    serviceSales: [{
+      id: 'service-sale-1', code: 'SVC-001', memberId: null, customer: 'Tamu harian',
+      cashierId: 'staff-1', method: 'tunai', total: 30000, status: 'Selesai',
+      date: '2026-12-10T10:00:00+07:00',
+      items: [{ name: 'Gym Harian', quantity: 1, subtotal: 30000, kind: 'daily_non_member' }],
+    }],
+  });
+  const html = renderAdminModule('transactions', { data, storage: createStorage(), role: 'super_admin' });
+  assert.match(html, /data-transaction-date-filter/);
+  assert.match(html, /data-transaction-row/);
+  assert.match(html, /data-transaction-date="2026-12-10"/);
+
+  const productsHtml = renderAdminModule('products', { data: makeAdminData({
+    products: [{
+      id: 'daily-1', name: 'Gym Harian', category: 'Layanan Gym', price: 30000,
+      stock: 0, status: 'Aktif', productType: 'service', serviceKind: 'daily_non_member',
+      durationValue: 1, durationUnit: 'days', gymBonusMonths: 0,
+    }],
+  }), storage: createStorage(), role: 'super_admin' });
+  assert.match(productsHtml, /Gym Harian/);
+});
+
 test('Data Produk lists service products and offers a popup instead of an inline service form', () => {
   const data = makeAdminData({
     products: [
@@ -1043,18 +1307,36 @@ test('cashier routes service products by product ID and keeps stock-based F&B ch
     },
   };
   const dataAccess = createDataAccess(workspace, {
-    checkoutServiceOfferings: async (input) => {
+    checkoutMixedCashierSale: async (input) => {
       calls.push(input);
-      workspace.service_sales.push({
-        id: 'service-sale-1', code: 'SVC-001', member_id: input.memberId, cashier_id: 'staff-1',
-        payment_method: input.paymentMethod, total_amount: 250000, status: 'Selesai',
-        created_at: '2026-12-08T10:00:00Z',
-      });
-      workspace.service_sale_items.push({
-        service_sale_id: 'service-sale-1', product_id: 'offering-1', offering_name: 'Gym 30 Hari',
-        kind: 'gym_activation', unit_price: 250000, quantity: 1, subtotal: 250000,
-      });
-      return { data: { service_sale_id: 'service-sale-1', code: 'SVC-001', total_amount: 250000 }, error: null };
+      const sequence = String(calls.length).padStart(3, '0');
+      const result = { sale_id: null, service_sale_id: null, service_code: null };
+      if (input.productItems.length) {
+        result.sale_id = `product-sale-${sequence}`;
+        workspace.sales.push({
+          id: result.sale_id, code: `SALE-${sequence}`, member_id: input.memberId,
+          cashier_id: 'staff-1', payment_method: input.paymentMethod, total_amount: 5000,
+          status: 'Selesai', created_at: '2026-12-08T10:00:00Z',
+        });
+        workspace.sale_items.push({
+          sale_id: result.sale_id, product_id: 'product-1', product_name: 'Air mineral',
+          unit_price: 5000, quantity: 1, subtotal: 5000,
+        });
+      }
+      if (input.serviceItems.length) {
+        result.service_sale_id = `service-sale-${sequence}`;
+        result.service_code = `SERVICE-${sequence}`;
+        workspace.service_sales.push({
+          id: result.service_sale_id, code: result.service_code, member_id: input.memberId,
+          cashier_id: 'staff-1', payment_method: input.paymentMethod, total_amount: 250000,
+          status: 'Selesai', created_at: '2026-12-08T10:00:00Z',
+        });
+        workspace.service_sale_items.push({
+          service_sale_id: result.service_sale_id, product_id: 'offering-1', offering_name: 'Gym 30 Hari',
+          kind: 'gym_activation', unit_price: 250000, quantity: 1, subtotal: 250000,
+        });
+      }
+      return { data: result, error: null };
     },
   });
   const harness = createAdminHarness(createStorage(), {
@@ -1107,13 +1389,14 @@ test('cashier routes service products by product ID and keeps stock-based F&B ch
   memberSelect.value = 'member-1';
   await click('checkout');
   assert.deepEqual(calls, [{
-    items: [{ productId: 'offering-1', quantity: 1 }],
+    productItems: [],
+    serviceItems: [{ productId: 'offering-1', quantity: 1 }],
     memberId: 'member-1',
     paymentMethod: 'qris',
   }]);
-  assert.match(notice.textContent, /SVC-001/);
-  assert.equal(receiptModal.dataset.transactionId, 'service-sale-1');
-  assert.match(receiptPreview.innerHTML, /SVC-001/);
+  assert.match(notice.textContent, /SERVICE-001/);
+  assert.equal(receiptModal.dataset.transactionId, 'service-sale-001');
+  assert.match(receiptPreview.innerHTML, /SERVICE-001/);
   assert.match(receiptPreview.innerHTML, /Gym 30 Hari/);
   const dashboardHtml = fs.readFileSync(path.join(__dirname, '../admin/dashboard.html'), 'utf8');
   assert.match(dashboardHtml, /data-action="print-cashier-receipt"/);
@@ -1122,7 +1405,18 @@ test('cashier routes service products by product ID and keeps stock-based F&B ch
   assert.match(panel.innerHTML, /<th>No\.<\/th>/);
   assert.match(panel.innerHTML, /<td data-label="No\.">1<\/td>/);
   await click('service-cart-add', 'offering-1');
-  assert.match(notice.textContent, /tidak dapat dicampur/i);
+  assert.match(panel.innerHTML, /Air mineral/);
+  assert.match(panel.innerHTML, /Gym 30 Hari/);
+  assert.doesNotMatch(notice.textContent, /tidak dapat dicampur/i);
+  await click('checkout');
+  assert.deepEqual(calls[1], {
+    productItems: [{ productId: 'product-1', quantity: 1 }],
+    serviceItems: [{ productId: 'offering-1', quantity: 1 }],
+    memberId: 'member-1',
+    paymentMethod: 'qris',
+  });
+  assert.match(receiptPreview.innerHTML, /Air mineral/);
+  assert.match(receiptPreview.innerHTML, /Gym 30 Hari/);
   assert.match(panel.innerHTML, /Air mineral/);
   await click('cart-remove', 'product-1', 'product:product-1');
 });
@@ -1352,6 +1646,11 @@ test('show QR creates one database QR per identity type and reuses it on repeat 
     { category: 'pegawai', employee_id: 'EMP-1', member_id: undefined, staff_account_id: undefined },
     { category: 'member', employee_id: undefined, member_id: 'MEM-1', staff_account_id: undefined },
     { category: 'penjaga', employee_id: undefined, member_id: undefined, staff_account_id: 'STAFF-1' },
+  ]);
+  assert.deepEqual(harness.workspace.qr_codes.map(({ payload }) => payload), [
+    '3DGYM:pegawai:EMP-1',
+    '3DGYM:member:MEM-1',
+    '3DGYM:penjaga:STAFF-1',
   ]);
   for (const [module, id] of [['employees', 'EMP-1'], ['members', 'MEM-1'], ['staff', 'PROFILE-1']]) {
     await click({ target: makeTarget(module, id) });
@@ -1653,8 +1952,79 @@ test('member edit modal exposes an optional accessible photo picker only for edi
   assert.equal(openAdminModal('members', profile.id), true);
   assert.match(harness.fields.innerHTML, /<label[^>]*for="edit-member-profile-image"/);
   assert.match(harness.fields.innerHTML, /<input[^>]*id="edit-member-profile-image"[^>]*name="profile_image"[^>]*type="file"[^>]*accept="image\/\*"/);
+  assert.match(harness.fields.innerHTML, /<img[^>]*id="edit-member-profile-image-preview"[^>]*alt="Pratinjau foto profil member"[^>]*width="96"[^>]*height="96"[^>]*hidden/);
   assert.equal(harness.form.dataset.adminForm, 'members');
   assert.equal(staleNotice.textContent, '');
+});
+
+test('member edit previews selected images and releases URLs on replace, clear, reset, and close', async () => {
+  const storage = createStorage();
+  const profile = {
+    id: 'profile-preview',
+    role: 'member',
+    full_name: 'Budi',
+    email: 'budi@example.com',
+    account_status: 'aktif',
+  };
+  const harness = createModalHarness(storage, 'admin', { user_profiles: [profile] }, {
+    uploadMemberProfileImage: async () => {
+      assert.fail('Selecting a photo must not upload it before the member form is submitted.');
+    },
+  });
+  const input = createPhotoPreviewTarget({ files: [] });
+  const preview = createPhotoPreviewTarget({ hidden: true });
+  const modalEvents = createPhotoPreviewTarget({});
+  const formEvents = createPhotoPreviewTarget({});
+  harness.fields.querySelector = (selector) => ({
+    '#edit-member-profile-image': input,
+    '#edit-member-profile-image-preview': preview,
+  }[selector] || null);
+  harness.modal.addEventListener = modalEvents.addEventListener;
+  harness.modal.removeEventListener = modalEvents.removeEventListener;
+  harness.modal.dispatch = modalEvents.dispatch;
+  harness.form.addEventListener = formEvents.addEventListener;
+  harness.form.removeEventListener = formEvents.removeEventListener;
+  harness.form.dispatch = formEvents.dispatch;
+  harness.form.reset = function resetForm() {
+    this.wasReset = true;
+    this.dispatch('reset');
+  };
+  await harness.ready;
+
+  await withMemberPhotoPreviewUrls(async ({ revoked }) => {
+    assert.equal(openAdminModal('members', profile.id), true);
+    input.files = [createMemberPhotoFixture('image/png')];
+    input.dispatch('change');
+    assert.equal(preview.hidden, false);
+    assert.equal(preview.src, 'blob:member-preview-1');
+
+    input.files = [createMemberPhotoFixture('image/jpeg')];
+    input.dispatch('change');
+    assert.deepEqual(revoked, ['blob:member-preview-1']);
+    assert.equal(preview.src, 'blob:member-preview-2');
+
+    input.files = [];
+    input.dispatch('change');
+    assert.deepEqual(revoked, ['blob:member-preview-1', 'blob:member-preview-2']);
+    assert.equal(preview.hidden, true);
+
+    input.files = [createMemberPhotoFixture('image/png')];
+    input.dispatch('change');
+    harness.form.reset();
+    assert.deepEqual(revoked, ['blob:member-preview-1', 'blob:member-preview-2', 'blob:member-preview-3']);
+    assert.equal(preview.hidden, true);
+
+    input.files = [createMemberPhotoFixture('image/png')];
+    input.dispatch('change');
+    harness.modal.dispatch('hidden.bs.modal');
+    assert.deepEqual(revoked, [
+      'blob:member-preview-1',
+      'blob:member-preview-2',
+      'blob:member-preview-3',
+      'blob:member-preview-4',
+    ]);
+    assert.equal(preview.hidden, true);
+  });
 });
 
 test('member edit converts first and replaces an existing fixed photo without persisting the path again', async () => {
@@ -1921,6 +2291,15 @@ test('admin dashboard page has one dashboard panel, not a duplicate overview ali
   assert.equal((html.match(/data-admin-module-panel="overview"/g) || []).length, 0);
 });
 
+test('attendance times always render HH:mm:ss without fractional commas or decimals', () => {
+  const { normalizeAttendanceTime } = require('../assets/js/admin.js');
+  assert.equal(normalizeAttendanceTime('08:27'), '08:27:00');
+  assert.equal(normalizeAttendanceTime('18:51:38.324366'), '18:51:38');
+  assert.equal(normalizeAttendanceTime('18:51:38,324366'), '18:51:38');
+  assert.equal(normalizeAttendanceTime('18:51'), '18:51:00');
+  assert.equal(normalizeAttendanceTime(null), '');
+});
+
 test('employee attendance captures immutable timestamp and job title', () => {
   const storage = createStorage();
   storage.setItem('admin_employees', JSON.stringify([{ id: 'EMP-1', name: 'Andi', title: 'Pelatih' }]));
@@ -1928,12 +2307,12 @@ test('employee attendance captures immutable timestamp and job title', () => {
   const now = new Date(2026, 11, 6, 8, 27);
   const created = saveEmployeeAttendance({ employeeId: 'EMP-1', status: 'Hadir' }, storage, now);
   assert.equal(created.date, '2026-12-06');
-  assert.equal(created.time, '08:27');
+  assert.equal(created.time, '08:27:00');
   assert.equal(created.checkOutTime, null);
 
   const edited = saveEmployeeAttendance({ id: created.id, employeeId: 'EMP-1', status: 'Izin' }, storage, new Date(2026, 11, 7, 9, 55));
   assert.equal(edited.date, '2026-12-06');
-  assert.equal(edited.time, '08:27');
+  assert.equal(edited.time, '08:27:00');
   assert.equal(edited.status, 'Izin');
 
   const html = renderAdminModule('employee-attendance', { data: makeAdminData({
@@ -1953,7 +2332,32 @@ test('new manual member attendance is forced to Hadir and edits may become Seles
   const edited = saveMemberAttendance({ id: created.id, memberId: 'USR-M1', name: 'Budi', status: 'Selesai' }, storage, new Date(2026, 11, 7, 20, 0));
   assert.equal(edited.status, 'Selesai');
   assert.equal(edited.date, '2026-12-06');
-  assert.equal(edited.time, '18:42');
+  assert.equal(edited.time, '18:42:00');
+});
+
+test('member table shows photo before name and attendance hides visible member ID', () => {
+  const html = renderAdminModule('members', {
+    role: 'super_admin',
+    data: makeAdminData({
+      users: [{
+        id_user: 'MEM-1', memberId: 'MEM-1', role: 'member', nama_lengkap: 'Budi Santoso',
+        profileImagePath: 'MEM-1/profile.webp', status_akun: 'aktif',
+      }],
+    }),
+  });
+  assert.match(html, /<th scope="col">No\.<\/th><th scope="col">Foto<\/th>/);
+  assert.match(html, /data-member-photo="MEM-1"/);
+  assert.match(html, /data-member-initials="BS"/);
+
+  const attendanceHtml = renderAdminModule('member-attendance', {
+    data: makeAdminData({
+      users: [{ id_user: 'MEM-1', role: 'member', nama_lengkap: 'Budi Santoso', no_telepon: '081234567890' }],
+      memberAttendance: [{ id: 'MAT-1', memberId: 'MEM-1', date: '2026-12-06', time: '18:42', status: 'Hadir', recordSource: 'manual' }],
+    }),
+  });
+  assert.doesNotMatch(attendanceHtml, /<th>ID Member<\/th>/);
+  assert.doesNotMatch(attendanceHtml, /<td data-label="ID Member">MEM-1<\/td>/);
+  assert.match(attendanceHtml, /data-search="[^"]*mem-1[^"]*"/);
 });
 
 test('member attendance lookup includes phone in searchable row data', () => {
@@ -1976,12 +2380,12 @@ test('manual member attendance captures immutable timestamp', () => {
   const created = saveMemberAttendance({ memberId: 'USR-M1', name: 'Budi', status: 'Hadir' }, storage, now);
 
   assert.equal(created.date, '2026-12-06');
-  assert.equal(created.time, '18:42');
+  assert.equal(created.time, '18:42:00');
   assert.equal(created.checkOutTime, null);
 
   const edited = saveMemberAttendance({ id: created.id, memberId: 'USR-M1', name: 'Budi', status: 'Selesai' }, storage, new Date(2026, 11, 8, 20, 0));
   assert.equal(edited.date, '2026-12-06');
-  assert.equal(edited.time, '18:42');
+  assert.equal(edited.time, '18:42:00');
   assert.equal(edited.status, 'Selesai');
 
   const html = renderAdminModule('member-attendance', { data: makeAdminData() });
@@ -1990,10 +2394,12 @@ test('manual member attendance captures immutable timestamp', () => {
 });
 
 test('scanner rejects unknown QR payloads', () => {
-  assert.deepEqual(decodeAttendancePayload('MAXGYM:member:USR-M1'), {
-    category: 'member',
-    recordId: 'USR-M1',
-  });
+  for (const prefix of ['MAXGYM', '3DGYM']) {
+    assert.deepEqual(decodeAttendancePayload(`${prefix}:member:USR-M1`), {
+      category: 'member',
+      recordId: 'USR-M1',
+    });
+  }
   for (const payload of [
     '', 'MAXGYM:MEMBER:USR-M1', 'MAXGYM:employee:EMP-1',
     'MAXGYM:member:', 'MAXGYM:member:USR-M1:extra', 'OTHER:member:USR-M1',
@@ -2016,7 +2422,7 @@ test('scan records only after explicit action', () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].memberId, 'USR-M1');
   assert.equal(rows[0].date, '2026-12-06');
-  assert.equal(rows[0].time, '08:27');
+  assert.equal(rows[0].time, '08:27:00');
   assert.equal(rows[0].status, 'Hadir');
 });
 
@@ -2072,7 +2478,7 @@ test('penjaga scan attendance stays separate from employee and member records', 
   const [record] = JSON.parse(storage.getItem('admin_scanner_attendance'));
   assert.equal(record.category, 'penjaga');
   assert.equal(record.recordId, 'STF-1');
-  assert.equal(record.checkOutTime, '18:30');
+  assert.equal(record.checkOutTime, '18:30:00');
   assert.equal(JSON.parse(storage.getItem('admin_employee_attendance')).length, 0);
   assert.equal(JSON.parse(storage.getItem('admin_member_attendance')).length, 0);
 });
@@ -2990,8 +3396,8 @@ test('pegawai scans write to employee attendance with a separate check-out time'
   assert.equal(record.employeeId, 'EMP-1');
   assert.equal(record.category, 'pegawai');
   assert.equal(record.recordId, 'EMP-1');
-  assert.equal(record.time, '08:00');
-  assert.equal(record.checkOutTime, '17:15');
+  assert.equal(record.time, '08:00:00');
+  assert.equal(record.checkOutTime, '17:15:00');
   assert.equal(storage.getItem('admin_scanner_attendance'), null);
 });
 
@@ -3207,6 +3613,25 @@ test('full-width admin layout CSS includes no shell max-width', () => {
   assert.doesNotMatch(css, /max-width:\s*(480|960)px/i);
 });
 
+test('admin, report, and finance tables provide horizontal overflow wrappers', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /\.admin-table-wrap,\s*\n\.admin-report-preview,\s*\n\.admin-finance-table-wrap,/);
+  assert.match(css, /\.admin-table-wrap,\s*[\s\S]*?overflow-x:\s*auto;/);
+  assert.match(css, /\.admin-report-preview \{[^}]*overflow-x:\s*auto;/);
+  assert.match(css, /\.admin-finance-table-wrap \{[^}]*overflow-x:\s*auto;/);
+});
+
+test('number columns stay narrow and centered in every admin table', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /\.admin-table th:first-child,\s*\n\.admin-table td:first-child \{[^}]*width:\s*56px;[^}]*min-width:\s*56px;[^}]*max-width:\s*56px;[^}]*text-align:\s*center;/);
+});
+
+test('non-finance report tables use aligned borders without restyling finance tables', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../assets/css/admin.css'), 'utf8');
+  assert.match(css, /\.admin-report-preview__table table:not\(\.admin-finance-table\)[^}]*border:/);
+  assert.match(css, /\.admin-report-preview__table table:not\(\.admin-finance-table\) th,\s*\n\.admin-report-preview__table table:not\(\.admin-finance-table\) td[^}]*border-/);
+});
+
 test('member bottom navigation keeps five destinations in a shrinkable row below desktop width', () => {
   const css = fs.readFileSync(path.join(__dirname, '../assets/css/style.css'), 'utf8');
   assert.match(css, /\.bottom-nav\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/s);
@@ -3292,8 +3717,8 @@ test('desktop auth shell has no rounded corners', () => {
 
 test('employee QR payload follows Task 4 lowercase categories', () => {
   const employee = { id: 'EMP-TEST', name: 'Demo Employee' };
-  assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
-  assert.equal(createEmployeeQrPayload(employee), 'MAXGYM:pegawai:EMP-TEST');
+  assert.equal(createEmployeeQrPayload(employee), '3DGYM:pegawai:EMP-TEST');
+  assert.equal(createEmployeeQrPayload(employee), '3DGYM:pegawai:EMP-TEST');
 });
 
 test('receipt builder rejects unknown transactions', () => {
@@ -3913,11 +4338,9 @@ test('report CSV rows are separated by actual newline characters', async () => {
 });
 
 test('generated report preview numbers every row from one', async () => {
-  const preview = { innerHTML: '', hidden: true, setAttribute() {} };
   const card = {
     querySelector(selector) {
       if (selector === '[data-report-date="data-pegawai"]') return { value: '2026-12-10' };
-      if (selector === '[data-report-preview]') return preview;
       return null;
     },
   };
@@ -3929,14 +4352,17 @@ test('generated report preview numbers every row from one', async () => {
       return null;
     },
   };
+  const reportModal = createReportModal();
   const harness = createAdminHarness(createStorage(), {
+    reportModal,
     workspace: { employees: [{ id: 'EMP-1', nip: '198701', full_name: 'Sari', job_title: 'Pelatih', created_at: '2026-12-10' }] },
   });
   await harness.ready;
   await harness.listeners.get('click')({ target });
 
-  assert.match(preview.innerHTML, /<th scope="col">No\.<\/th>/);
-  assert.match(preview.innerHTML, /<td>1<\/td>/);
+  assert.match(reportModal.content.innerHTML, /<th scope="col">No\.<\/th>/);
+  assert.match(reportModal.content.innerHTML, /<td>1<\/td>/);
+  assert.equal(reportModal.classList.contains('show'), true);
 });
 
 test('attendance reports show checkout completion without exposing the checkout time', () => {
@@ -4033,19 +4459,15 @@ test('changing a report period switches only that card date input', async () => 
 });
 
 test('report actions use the selected period from their own card', async () => {
-  const { listeners, ready } = createAdminHarness(createStorage());
-  const makeCard = (type, periodType, periodValue) => {
-    const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
-    return {
-      preview,
-      querySelector(selector) {
-        if (selector === `[data-report-period-type="${type}"]`) return { value: periodType };
-        if (selector === `[data-report-date="${type}"]`) return { value: periodValue };
-        if (selector === '[data-report-preview]') return preview;
-        return null;
-      },
-    };
-  };
+  const reportModal = createReportModal();
+  const { listeners, ready } = createAdminHarness(createStorage(), { reportModal });
+  const makeCard = (type, periodType, periodValue) => ({
+    querySelector(selector) {
+      if (selector === `[data-report-period-type="${type}"]`) return { value: periodType };
+      if (selector === `[data-report-date="${type}"]`) return { value: periodValue };
+      return null;
+    },
+  });
   const weeklyCard = makeCard('transaksi', 'weekly', '2027-01-03');
   const monthlyCard = makeCard('data-member', 'monthly', '2026-12');
   const makeTarget = (type, card) => ({
@@ -4059,10 +4481,9 @@ test('report actions use the selected period from their own card', async () => {
 
   await ready;
   await listeners.get('click')({ target: makeTarget('transaksi', weeklyCard) });
+  assert.match(reportModal.title.textContent, /28 Desember 2026|3 Januari 2027/);
   await listeners.get('click')({ target: makeTarget('data-member', monthlyCard) });
-
-  assert.match(weeklyCard.preview['aria-label'], /28 Desember 2026 - 3 Januari 2027/);
-  assert.match(monthlyCard.preview['aria-label'], /Desember 2026/);
+  assert.match(reportModal.title.textContent, /Desember 2026/);
 });
 
 test('daily report periods compare business dates in Jakarta', () => {
@@ -4407,7 +4828,9 @@ test('empty financial statement has zero totals and empty detail groups', () => 
 });
 
 test('financial report preview renders the statement layout and escapes gym settings', async () => {
+  const reportModal = createReportModal();
   const { listeners, ready } = createAdminHarness(createStorage(), {
+    reportModal,
     workspace: {
       gym_settings: [{
         id: 1,
@@ -4424,12 +4847,10 @@ test('financial report preview renders the statement layout and escapes gym sett
       }],
     },
   });
-  const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
   const card = {
     querySelector(selector) {
       if (selector === '[data-report-period-type="keuangan"]') return { value: 'monthly' };
       if (selector === '[data-report-date="keuangan"]') return { value: '2026-12' };
-      if (selector === '[data-report-preview]') return preview;
       return null;
     },
   };
@@ -4445,25 +4866,25 @@ test('financial report preview renders the statement layout and escapes gym sett
   await ready;
   await listeners.get('click')({ target });
 
-  assert.equal(preview.hidden, false);
-  assert.match(preview.innerHTML, /admin-report-preview__table--finance/);
-  assert.match(preview.innerHTML, /LAPORAN KEUANGAN/);
-  assert.match(preview.innerHTML, /LAPORAN KEUANGAN BULANAN/);
-  assert.match(preview.innerHTML, /Pemasukan \(Penjualan Lunas\)/);
-  assert.match(preview.innerHTML, /Pengeluaran Operasional/);
-  assert.match(preview.innerHTML, /Gaji Pegawai/);
-  assert.match(preview.innerHTML, /Ringkasan/);
-  assert.match(preview.innerHTML, /Tidak ada data/);
-  assert.match(preview.innerHTML, /LABA BERSIH/);
-  assert.match(preview.innerHTML, /Layanan Gym<\/td><td>450\.000/);
-  assert.match(preview.innerHTML, /Total Pemasukan<\/td><td>450\.000/);
-  assert.match(preview.innerHTML, /Ringkasan Kinerja Keuangan/);
-  assert.match(preview.innerHTML, /Jumlah Transaksi/);
-  assert.match(preview.innerHTML, /Metode Pembayaran/);
-  assert.match(preview.innerHTML, /Rata-rata Pengeluaran/);
-  assert.match(preview.innerHTML, /admin-finance-table--wide/);
-  assert.match(preview.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
-  assert.doesNotMatch(preview.innerHTML, /<img src=x/);
+  assert.equal(reportModal.classList.contains('show'), true);
+  assert.match(reportModal.content.innerHTML, /admin-report-preview__table--finance/);
+  assert.match(reportModal.content.innerHTML, /LAPORAN KEUANGAN/);
+  assert.match(reportModal.content.innerHTML, /LAPORAN KEUANGAN BULANAN/);
+  assert.match(reportModal.content.innerHTML, /Pemasukan \(Penjualan Lunas\)/);
+  assert.match(reportModal.content.innerHTML, /Pengeluaran Operasional/);
+  assert.match(reportModal.content.innerHTML, /Gaji Pegawai/);
+  assert.match(reportModal.content.innerHTML, /Ringkasan/);
+  assert.match(reportModal.content.innerHTML, /Tidak ada data/);
+  assert.match(reportModal.content.innerHTML, /LABA BERSIH/);
+  assert.match(reportModal.content.innerHTML, /Layanan Gym<\/td><td>450\.000/);
+  assert.match(reportModal.content.innerHTML, /Total Pemasukan<\/td><td>450\.000/);
+  assert.match(reportModal.content.innerHTML, /Ringkasan Kinerja Keuangan/);
+  assert.match(reportModal.content.innerHTML, /Jumlah Transaksi/);
+  assert.match(reportModal.content.innerHTML, /Metode Pembayaran/);
+  assert.match(reportModal.content.innerHTML, /Rata-rata Pengeluaran/);
+  assert.match(reportModal.content.innerHTML, /admin-finance-table--wide/);
+  assert.match(reportModal.content.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(reportModal.content.innerHTML, /<img src=x/);
 });
 
 test('financial report print, DOC, and CSV exports include the statement and totals', async () => {
@@ -4634,17 +5055,16 @@ test('monthly payroll report filters the selected period and retains paid state'
   assert.ok(report.rows.some((row) => row[0] === 'Pegawai B' && row[5] === 'Belum dibayar'));
 });
 
-test('report preview renders in the card without invoking print or download', async () => {
+test('report preview opens in a modal without invoking print or download', async () => {
   const storage = createStorage();
-  const { listeners, ready } = createAdminHarness(storage);
+  const reportModal = createReportModal();
+  const { listeners, ready } = createAdminHarness(storage, { reportModal });
   let opened = false;
   const previousOpen = globalThis.open;
   globalThis.open = () => { opened = true; };
-  const preview = { hidden: true, innerHTML: '', setAttribute(name, value) { this[name] = value; } };
   const card = {
     querySelector(selector) {
       if (selector === '[data-report-date="transaksi"]') return { value: '2026-12-07' };
-      if (selector === '[data-report-preview]') return preview;
       return null;
     },
   };
@@ -4660,8 +5080,9 @@ test('report preview renders in the card without invoking print or download', as
     globalThis.open = previousOpen;
   }
 
-  assert.equal(preview.hidden, false);
-  assert.match(preview.innerHTML, /Kode/);
+  assert.equal(reportModal.classList.contains('show'), true);
+  assert.match(reportModal.content.innerHTML, /Kode/);
+  assert.match(reportModal.title.textContent, /Transaksi/);
   assert.equal(opened, false);
 });
 
@@ -4704,6 +5125,70 @@ test('gym settings appear in public and admin footers', () => {
   ['index.html', 'dashboard.html', 'layanan.html', 'riwayat.html', 'profil.html', 'admin/index.html', 'admin/dashboard.html']
     .forEach((page) => assert.match(fs.readFileSync(path.join(__dirname, '..', page), 'utf8'), /<footer class="app-footer-note[^>]*data-gym-footer/));
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'layanan.html'), 'utf8'), /<footer class="app-footer-note" data-gym-footer role="contentinfo">Layanan 3DGYM\.<\/footer>/);
+});
+
+test('manual Pencairan-Akhir submission renders immediately without a second workspace reload', async () => {
+  const workspace = createAdminWorkspace({ payout_report_rows: [] });
+  let inserted = null;
+  let workspaceReads = 0;
+  const dataAccess = createDataAccess(workspace, {
+    getAdminWorkspace: async () => {
+      workspaceReads += 1;
+      if (workspaceReads > 1) return { data: null, error: new Error('Reload test failure') };
+      return { data: workspace, error: null };
+    },
+    insertAdminRecord: async (table, values) => {
+      inserted = { table, values };
+      workspace.payout_report_rows.push({
+        id: 'PAYOUT-1',
+        payout_date: values.payout_date,
+        description: values.description,
+        amount: values.amount,
+        payment_method: values.payment_method,
+      });
+      return { data: { id: 'PAYOUT-1', ...values }, error: null };
+    },
+  });
+  const notice = { textContent: '', hidden: true, className: '', setAttribute() {} };
+  const payoutDate = { value: '2026-12-06' };
+  const container = {
+    innerHTML: '',
+    querySelector(selector) {
+      if (selector === '[data-payout-date]') return payoutDate;
+      if (selector === '[data-report-notice]') return notice;
+      return null;
+    },
+  };
+  const elements = [
+    { name: 'name', value: 'Penerima Tes' },
+    { name: 'amount', value: '125000' },
+    { name: 'method', value: 'transfer' },
+  ];
+  const form = {
+    dataset: {},
+    elements,
+    closest(selector) {
+      if (selector.includes('pencairan-form')) return form;
+      if (selector === '[data-admin-content]') return container;
+      return null;
+    },
+    matches(selector) { return selector === '[data-pencairan-form]' || selector.includes('[data-pencairan-form]'); },
+  };
+  const harness = createAdminHarness(createStorage(), { role: 'super_admin', initialModule: 'reports', dataAccess });
+  await harness.ready;
+  await harness.listeners.get('submit')({ preventDefault() {}, target: form });
+
+  assert.deepEqual(inserted, {
+    table: 'payout_report_rows',
+    values: {
+      payout_date: '2026-12-06',
+      description: 'Penerima Tes',
+      amount: 125000,
+      payment_method: 'transfer',
+    },
+  });
+  assert.equal(workspace.payout_report_rows.length, 1);
+  assert.equal(workspaceReads, 1);
 });
 
 test('manual Pencairan-Akhir rows are included in both report datasets', () => {

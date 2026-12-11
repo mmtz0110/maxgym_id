@@ -22,6 +22,7 @@ const standaloneServiceOfferingsMigrationPath = path.join(__dirname, '../../supa
 const serviceProductsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210000000_service_products.sql');
 const memberProfileImagesMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210004000_member_profile_images.sql');
 const memberProfileImageUpdateMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210005000_member_profile_image_upsert.sql');
+const qrPrefixMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210006000_3dgym_qr_prefix.sql');
 const applicationTables = [
   'user_profiles',
   'gym_memberships',
@@ -61,6 +62,9 @@ async function createDatabase() {
     CREATE ROLE anon;
     CREATE ROLE authenticated;
     CREATE ROLE service_role;
+    GRANT USAGE ON SCHEMA storage TO authenticated;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated;
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
     GRANT USAGE ON SCHEMA auth TO authenticated;
     CREATE FUNCTION auth.uid()
     RETURNS uuid
@@ -135,6 +139,16 @@ test('member profile images use a private WebP bucket with authenticated staff-o
       can_select: true,
       can_delete: true,
       can_update: true,
+    });
+
+    test('member profile image migrations rely on Supabase-managed Storage grants and RLS', async () => {
+      const profileImagesMigration = await readFile(memberProfileImagesMigrationPath, 'utf8');
+      const profileImageUpdateMigration = await readFile(memberProfileImageUpdateMigrationPath, 'utf8');
+
+      assert.doesNotMatch(profileImagesMigration, /GRANT\s+[^;]*\sON\s+storage\.objects/i);
+      assert.doesNotMatch(profileImageUpdateMigration, /GRANT\s+[^;]*\sON\s+storage\.objects/i);
+      assert.doesNotMatch(profileImagesMigration, /ALTER\s+TABLE\s+storage\.objects\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
+      assert.doesNotMatch(profileImageUpdateMigration, /ALTER\s+TABLE\s+storage\.objects\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY/i);
     });
 
     for (const userId of [
@@ -924,6 +938,105 @@ test('atomic attendance scan RPC is security-definer and callable only by authen
     );
     assert.equal(privileges.rows[0].anon_can_scan, false);
     assert.equal(privileges.rows[0].auth_can_scan, true);
+  } finally {
+    await db.close();
+  }
+});
+
+test('3DGYM QR prefix migration updates legacy payloads idempotently and preserves identity relations', async () => {
+  const migration = await readFile(qrPrefixMigrationPath, 'utf8').catch(() => null);
+  assert.ok(migration, '3DGYM QR prefix migration must exist');
+
+  const db = await createDatabase();
+  try {
+    await db.exec(await readFile(migrationPath, 'utf8'));
+    await db.exec(`
+      INSERT INTO auth.users (id) VALUES
+        ('00000000-0000-0000-0000-000000000501'),
+        ('00000000-0000-0000-0000-000000000502'),
+        ('00000000-0000-0000-0000-000000000503');
+      INSERT INTO public.user_profiles (id, full_name, email, role) VALUES
+        ('00000000-0000-0000-0000-000000000501', 'Cashier', 'qr-prefix-cashier@example.test', 'kasir'),
+        ('00000000-0000-0000-0000-000000000502', 'Member One', 'qr-prefix-member-one@example.test', 'member'),
+        ('00000000-0000-0000-0000-000000000503', 'Member Two', 'qr-prefix-member-two@example.test', 'member');
+    `);
+    await db.exec(await readFile(unifiedMemberRegistryMigrationPath, 'utf8'));
+    await db.exec(`
+      INSERT INTO public.employees (id, full_name, job_title)
+      VALUES ('00000000-0000-0000-0000-000000000504', 'Employee', 'Coach');
+      INSERT INTO public.staff_accounts (id, full_name, email, staff_type)
+      VALUES ('00000000-0000-0000-0000-000000000505', 'Guard', 'qr-prefix-guard@example.test', 'penjaga');
+      INSERT INTO public.qr_codes (id, category, employee_id, payload, created_by)
+      VALUES (
+        '00000000-0000-0000-0000-000000000601', 'pegawai',
+        '00000000-0000-0000-0000-000000000504',
+        'MAXGYM:pegawai:00000000-0000-0000-0000-000000000504',
+        '00000000-0000-0000-0000-000000000501'
+      );
+      INSERT INTO public.qr_codes (id, category, member_id, payload, created_by)
+      VALUES
+        (
+          '00000000-0000-0000-0000-000000000602', 'member',
+          '00000000-0000-0000-0000-000000000502',
+          'MAXGYM:member:00000000-0000-0000-0000-000000000502',
+          '00000000-0000-0000-0000-000000000501'
+        ),
+        (
+          '00000000-0000-0000-0000-000000000603', 'member',
+          '00000000-0000-0000-0000-000000000503',
+          '3DGYM:member:00000000-0000-0000-0000-000000000503',
+          '00000000-0000-0000-0000-000000000501'
+        );
+      INSERT INTO public.qr_codes (id, category, staff_account_id, payload, created_by)
+      VALUES (
+        '00000000-0000-0000-0000-000000000604', 'penjaga',
+        '00000000-0000-0000-0000-000000000505',
+        'MAXGYM:penjaga:00000000-0000-0000-0000-000000000505',
+        '00000000-0000-0000-0000-000000000501'
+      );
+    `);
+
+    await db.exec(migration);
+    await db.exec(migration);
+
+    const qrRecords = await db.query(
+      `SELECT id, category, employee_id, member_id, staff_account_id, payload
+       FROM public.qr_codes ORDER BY id`,
+    );
+    assert.deepEqual(qrRecords.rows, [
+      {
+        id: '00000000-0000-0000-0000-000000000601',
+        category: 'pegawai',
+        employee_id: '00000000-0000-0000-0000-000000000504',
+        member_id: null,
+        staff_account_id: null,
+        payload: '3DGYM:pegawai:00000000-0000-0000-0000-000000000504',
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000602',
+        category: 'member',
+        employee_id: null,
+        member_id: '00000000-0000-0000-0000-000000000502',
+        staff_account_id: null,
+        payload: '3DGYM:member:00000000-0000-0000-0000-000000000502',
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000603',
+        category: 'member',
+        employee_id: null,
+        member_id: '00000000-0000-0000-0000-000000000503',
+        staff_account_id: null,
+        payload: '3DGYM:member:00000000-0000-0000-0000-000000000503',
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000604',
+        category: 'penjaga',
+        employee_id: null,
+        member_id: null,
+        staff_account_id: '00000000-0000-0000-0000-000000000505',
+        payload: '3DGYM:penjaga:00000000-0000-0000-0000-000000000505',
+      },
+    ]);
   } finally {
     await db.close();
   }

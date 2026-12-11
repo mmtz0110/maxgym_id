@@ -14,6 +14,8 @@ const unifiedMemberRegistryMigrationPath = path.join(__dirname, '../../supabase/
 const atomicAttendanceScanMigrationPath = path.join(__dirname, '../../supabase/migrations/20261208001000_atomic_attendance_scan.sql');
 const serviceCatalogMigrationPath = path.join(__dirname, '../../supabase/migrations/20261208002000_service_offerings.sql');
 const serviceProductsMigrationPath = path.join(__dirname, '../../supabase/migrations/20261210000000_service_products.sql');
+const mixedCashierCheckoutMigrationPath = path.join(__dirname, '../../supabase/migrations/20261211000000_mixed_cashier_checkout.sql');
+const dailyNonMemberMigrationPath = path.join(__dirname, '../../supabase/migrations/20261212000000_daily_non_member_service.sql');
 const ids = {
   member: '00000000-0000-0000-0000-000000000001',
   memberWithoutGym: '00000000-0000-0000-0000-000000000002',
@@ -1016,6 +1018,8 @@ test('cashier service checkouts snapshot offers and apply exact day/month entitl
   const registryMigration = await readFile(unifiedMemberRegistryMigrationPath, 'utf8').catch(() => null);
   const serviceMigration = await readFile(serviceCatalogMigrationPath, 'utf8').catch(() => null);
   const serviceProductsMigration = await readFile(serviceProductsMigrationPath, 'utf8').catch(() => null);
+  const mixedCashierCheckoutMigration = await readFile(mixedCashierCheckoutMigrationPath, 'utf8').catch(() => null);
+  const dailyNonMemberMigration = await readFile(dailyNonMemberMigrationPath, 'utf8').catch(() => null);
   assert.ok(registryMigration, 'unified member registry migration must exist');
   assert.ok(serviceMigration, 'service offering migration must exist');
   assert.ok(serviceProductsMigration, 'service products migration must exist');
@@ -1037,6 +1041,8 @@ test('cashier service checkouts snapshot offers and apply exact day/month entitl
     await db.exec(registryMigration);
     await db.exec(serviceMigration);
     await db.exec(serviceProductsMigration);
+    if (mixedCashierCheckoutMigration) await db.exec(mixedCashierCheckoutMigration);
+    if (dailyNonMemberMigration) await db.exec(dailyNonMemberMigration);
     await db.exec(`
       INSERT INTO auth.users (id) VALUES ('${cashierId}');
       INSERT INTO public.user_profiles (id, full_name, email, role) VALUES
@@ -1331,6 +1337,85 @@ test('cashier service checkouts snapshot offers and apply exact day/month entitl
         [activationId],
       );
       assert.equal(serviceStock.rows[0].stock, 0);
+    });
+
+    await t.test('mixed cashier checkout writes both sale categories atomically', async () => {
+      await db.query('UPDATE public.products SET stock = 3 WHERE id = $1', [productId]);
+      const { rows } = await asUser(db, cashierId, () => db.query(
+        `SELECT public.checkout_mixed_cashier_sale($1::jsonb, $2::jsonb, $3, $4) AS result`,
+        [
+          JSON.stringify([{ product_id: productId, quantity: 1 }]),
+          JSON.stringify([{ product_id: ptId, quantity: 1 }]),
+          memberWithGymId,
+          'qris',
+        ],
+      ));
+      const result = rows[0].result;
+      assert.ok(result.sale_id);
+      assert.ok(result.service_sale_id);
+      assert.equal(result.service_code.startsWith('SERVICE-'), true);
+      const [productSale, serviceSale, stock] = await Promise.all([
+        db.query('SELECT total_amount FROM public.sales WHERE id = $1', [result.sale_id]),
+        db.query('SELECT total_amount FROM public.service_sales WHERE id = $1', [result.service_sale_id]),
+        db.query('SELECT stock FROM public.products WHERE id = $1', [productId]),
+      ]);
+      assert.equal(productSale.rows[0].total_amount, 5000);
+      assert.equal(serviceSale.rows[0].total_amount, 80000);
+      assert.equal(stock.rows[0].stock, 2);
+    });
+
+    await t.test('daily non-member service checkout succeeds without a membership', async () => {
+      const dailyId = '00000000-0000-0000-0000-000000000416';
+      await db.exec(`
+        INSERT INTO public.products (
+          id, name, category, unit_price, stock, status, product_type, service_kind,
+          duration_value, duration_unit, gym_bonus_months
+        ) VALUES (
+          '${dailyId}', 'Gym Harian', 'Layanan Gym', 30000, 0, 'Aktif',
+          'service', 'daily_non_member', 1, 'days', 0
+        );
+      `);
+      const beforeMemberships = await db.query('SELECT count(*)::integer AS count FROM public.gym_memberships');
+      const { rows } = await asUser(db, cashierId, () => db.query(
+        `SELECT public.checkout_mixed_cashier_sale('[]'::jsonb, $1::jsonb, NULL, 'tunai') AS result`,
+        [JSON.stringify([{ product_id: dailyId, quantity: 1 }])],
+      ));
+      assert.equal(rows[0].result.total_amount, 30000);
+      const afterMemberships = await db.query('SELECT count(*)::integer AS count FROM public.gym_memberships');
+      assert.equal(afterMemberships.rows[0].count, beforeMemberships.rows[0].count);
+    });
+
+    await t.test('mixed cashier checkout rolls back product stock when service validation fails', async () => {
+      await db.query('UPDATE public.products SET stock = 3 WHERE id = $1', [productId]);
+      const beforeSales = await db.query('SELECT count(*)::integer AS count FROM public.sales');
+      const beforeServices = await db.query('SELECT count(*)::integer AS count FROM public.service_sales');
+      const beforeStock = await db.query('SELECT stock FROM public.products WHERE id = $1', [productId]);
+      await assert.rejects(
+        asUser(db, cashierId, () => db.query(
+          `SELECT public.checkout_mixed_cashier_sale($1::jsonb, $2::jsonb, $3, 'tunai') AS result`,
+          [
+            JSON.stringify([{ product_id: productId, quantity: 1 }]),
+            JSON.stringify([{ product_id: inactiveOfferId, quantity: 1 }]),
+            memberWithGymId,
+          ],
+        )),
+        /aktif|active/i,
+      );
+      await assert.rejects(
+        asUser(db, cashierId, () => db.query(
+          `SELECT public.checkout_mixed_cashier_sale('[]'::jsonb, $1::jsonb, NULL, 'tunai') AS result`,
+          [JSON.stringify([{ product_id: ptId, quantity: 1 }])],
+        )),
+        /member|anggota/i,
+      );
+      const [afterSales, afterServices, afterStock] = await Promise.all([
+        db.query('SELECT count(*)::integer AS count FROM public.sales'),
+        db.query('SELECT count(*)::integer AS count FROM public.service_sales'),
+        db.query('SELECT stock FROM public.products WHERE id = $1', [productId]),
+      ]);
+      assert.equal(afterSales.rows[0].count, beforeSales.rows[0].count);
+      assert.equal(afterServices.rows[0].count, beforeServices.rows[0].count);
+      assert.equal(afterStock.rows[0].stock, beforeStock.rows[0].stock);
     });
   } finally {
     await db.close();

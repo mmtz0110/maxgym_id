@@ -239,6 +239,40 @@ test('legacy service offer CRUD maps fields while checkout sends product IDs and
   ]);
 });
 
+test('mixed cashier checkout maps both item categories to one RPC', async () => {
+  let call;
+  const data = createDataAccess(() => ({
+    rpc: async (name, args) => {
+      call = { name, args };
+      return {
+        data: { sale_id: 'sale-1', service_sale_id: 'service-sale-1', service_code: 'SVC-001' },
+        error: null,
+      };
+    },
+  }));
+
+  const result = await data.checkoutMixedCashierSale({
+    productItems: [{ productId: 'product-1', quantity: 2, price: 999 }],
+    serviceItems: [{ productId: 'service-1', quantity: 1, durationValue: 999 }],
+    memberId: 'member-1',
+    paymentMethod: 'qris',
+  });
+
+  assert.deepEqual(result, {
+    data: { sale_id: 'sale-1', service_sale_id: 'service-sale-1', service_code: 'SVC-001' },
+    error: null,
+  });
+  assert.deepEqual(call, {
+    name: 'checkout_mixed_cashier_sale',
+    args: {
+      p_product_items: [{ product_id: 'product-1', quantity: 2 }],
+      p_service_items: [{ product_id: 'service-1', quantity: 1 }],
+      p_member_id: 'member-1',
+      p_payment_method: 'qris',
+    },
+  });
+});
+
 test('service products save to products and service checkout sends product IDs', async () => {
   const calls = [];
   const persistedService = {

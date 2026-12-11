@@ -1375,7 +1375,7 @@
   function serviceProductFieldsMarkup(record) {
     const fields = [
       ['name', 'Nama layanan', 'text'],
-      ['kind', 'Jenis layanan', 'select', [['gym_activation', 'Aktivasi Gym'], ['gym_extension', 'Perpanjangan Gym'], ['pt', 'Personal Trainer']]],
+      ['kind', 'Jenis layanan', 'select', [['gym_activation', 'Aktivasi Gym'], ['gym_extension', 'Perpanjangan Gym'], ['pt', 'Personal Trainer'], ['daily_non_member', 'Harian (non-member)']]],
       ['description', 'Deskripsi', 'text'],
       ['memberEffect', 'Efek keanggotaan (informasi)', 'text'],
       ['price', 'Harga (Rp)', 'number'],
@@ -1490,6 +1490,7 @@
       gym_activation: 'Aktivasi Gym',
       gym_extension: 'Perpanjangan Gym',
       pt: 'Personal Trainer',
+      daily_non_member: 'Harian (non-member)',
     }[kind] || 'Layanan';
   }
 
@@ -1751,12 +1752,12 @@
         const details = item.jenis_transaksi === 'pt'
           ? `${escapeHTML(item.jenis_paket_pt || 'PT')} · ${Number(item.durasi_bulan) || 0} bulan`
           : `${Number(item.durasi_bulan) || 0} bulan`;
-        return `<tr><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.kode_transaksi)}</td><td data-label="Jenis">${title}</td><td data-label="Pembeli">${escapeHTML(user?.nama_lengkap || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.tgl_transaksi)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total_bayar)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
+        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.tgl_transaksi))}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.kode_transaksi)}</td><td data-label="Jenis">${title}</td><td data-label="Pembeli">${escapeHTML(user?.nama_lengkap || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.tgl_transaksi)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total_bayar)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
       }),
       ...serviceSaleRows.map((item) => {
         const number = ++rowNumber;
         const details = (item.items || []).map((line) => `${escapeHTML(line.name)} × ${Number(line.quantity) || 0}`).join(', ');
-        return `<tr><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">Penjualan layanan · ${escapeHTML(cashierPaymentLabel(item.method))}</td><td data-label="Pembeli">${escapeHTML(item.customer || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Hapus</button></td></tr>`;
+        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.date))}" data-search="${escapeHTML(`${item.code} ${item.customer || 'Member'} ${item.status} ${details}`.toLowerCase())}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">Penjualan layanan · ${escapeHTML(cashierPaymentLabel(item.method))}</td><td data-label="Pembeli">${escapeHTML(item.customer || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Hapus</button></td></tr>`;
       }),
       ...cashierRows.map((item) => {
         const number = ++rowNumber;
@@ -1794,12 +1795,12 @@
               : item.status === 'Selesai' ? 'Struk email belum dikirim' : 'Struk dikirim setelah persetujuan'
           : '';
         const status = `${escapeHTML(item.status)}${receiptStatus ? `<small class="admin-guest-receipt-state${item.receiptEmailStatus === 'failed' ? ' is-failed' : ''}">${receiptStatus}</small>` : ''}`;
-        return `<tr><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">${kind}</td><td data-label="Pembeli">${customer}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${status}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
+        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.date))}" data-search="${escapeHTML(`${item.code} ${item.guestName || item.customer || 'Pembeli umum'} ${item.status} ${details} ${paymentMethod}`.toLowerCase())}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">${kind}</td><td data-label="Pembeli">${customer}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${status}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
       }),
     ].join('');
     const pending = serviceRows.filter((item) => item.status === 'menunggu').length
       + cashierRows.filter((item) => !item.cashierId && item.status === 'menunggu').length;
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><label class="admin-search"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="9">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><div class="admin-filter-row"><label class="admin-field"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-transaction-date-filter></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="9">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
   function qrMarkup(data, role) {
@@ -2650,6 +2651,12 @@
 
   function applyTableFilters(container) {
     const search = container.querySelector('[data-table-search]')?.value?.trim().toLowerCase() || '';
+    const transactionDate = container.querySelector('[data-transaction-date-filter]')?.value || '';
+    container.querySelectorAll('[data-transaction-row]').forEach((row) => {
+      const matchesDate = !transactionDate || row.dataset.transactionDate === transactionDate;
+      const matchesSearch = !search || String(row.dataset.search || row.textContent).toLowerCase().includes(search);
+      row.hidden = !(matchesDate && matchesSearch);
+    });
     container.querySelectorAll('[data-record-row]').forEach((row) => {
       row.hidden = !String(row.dataset.search || row.textContent).toLowerCase().includes(search);
     });
@@ -2828,7 +2835,7 @@
 
     main.addEventListener('input', (event) => {
       const container = event.target.closest?.('[data-admin-content]');
-      if (container && event.target.matches?.('[data-table-search], [data-member-attendance-search]')) {
+      if (container && event.target.matches?.('[data-table-search], [data-member-attendance-search], [data-transaction-date-filter]')) {
         const previousTimer = pendingFilterTimers.get(container);
         if (previousTimer) (root.clearTimeout || clearTimeout)(previousTimer);
         pendingFilterTimers.set(container, (root.setTimeout || setTimeout)(() => applyTableFilters(container), 150));
@@ -2895,7 +2902,7 @@
         event.target.value = '';
         return;
       }
-      if (event.target.matches?.('[data-attendance-date], [data-attendance-status]')) applyTableFilters(container);
+      if (event.target.matches?.('[data-attendance-date], [data-attendance-status], [data-transaction-date-filter]')) applyTableFilters(container);
     });
     main.addEventListener('submit', async (event) => {
       const memberImportForm = event.target.closest?.('[data-member-import-form]');
@@ -3380,8 +3387,12 @@
           const serviceItems = cashierCart
             .filter((item) => item.kind === 'service')
             .map((item) => ({ productId: item.id, quantity: item.quantity }));
-          if (serviceItems.length && !memberId) {
-            throw new Error('Pilih member untuk membeli layanan Gym atau Personal Trainer.');
+          const requiresMember = serviceItems.some((item) => {
+            const offering = currentAdminData.products.find((product) => String(product.id) === String(item.productId));
+            return offering?.serviceKind !== 'daily_non_member';
+          });
+          if (requiresMember && !memberId) {
+            throw new Error('Pilih member untuk membeli layanan Gym, Personal Trainer, atau layanan berkeanggotaan.');
           }
           const result = unwrapAdminResult(await adminDataAccess().checkoutMixedCashierSale({
             productItems,
