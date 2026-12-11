@@ -394,6 +394,7 @@
   let cashierFilter = 'all';
   let cashierMemberId = '';
   let cashierPaymentMethod = 'tunai';
+  let cashierPaidAmount = 0;
   let latestQrTimestamp = 0;
   const EMPTY_ADMIN_DATA = Object.freeze({
     users: [], employees: [], staff: [], employeeAttendance: [], memberAttendance: [],
@@ -1068,7 +1069,7 @@
     expenses: {
       key: ADMIN_STORAGE_KEYS.expenses, title: 'Pengeluaran', description: 'Catat biaya operasional gym.',
       fields: [
-        ['date', 'Tanggal', 'date'], ['category', 'Kategori', 'text'], ['description', 'Keterangan', 'text'],
+        ['date', 'Tanggal', 'date'], ['category', 'Kategori', 'select', ['Operasional', 'Maintenance', 'Gaji', 'Utilitas', 'Pemasaran', 'Lainnya']], ['description', 'Keterangan', 'text'],
         ['amount', 'Jumlah (Rp)', 'number'], ['method', 'Metode bayar', 'select', ['Tunai', 'Transfer']],
       ],
       columns: [['date', 'Tanggal'], ['category', 'Kategori'], ['description', 'Keterangan'], ['amount', 'Jumlah', 'money'], ['method', 'Metode']],
@@ -1452,7 +1453,13 @@
       const photoCell = moduleId === 'members'
         ? `<td data-label="Foto"><span class="admin-member-table-photo" data-member-photo="${escapeHTML(record.id_user || record.id || '')}"${record.profileImagePath ? ` data-photo-path="${escapeHTML(record.profileImagePath)}"` : ''}><span class="admin-member-table-initials" data-member-initials="${escapeHTML(memberInitials)}" aria-label="Inisial ${escapeHTML(record.nama_lengkap || 'member')}">${escapeHTML(memberInitials)}</span></span></td>`
         : '';
-      return `<tr data-record-row data-search="${escapeHTML(config.columns.map(([key]) => record[key]).join(' ').toLowerCase())}">
+      const rowDate = moduleId === 'employees' ? (record.createdAt || record.joinDate || '')
+        : moduleId === 'members' ? (record.joinDate || record.created_at || '')
+          : moduleId === 'expenses' ? (record.date || '')
+            : moduleId === 'payroll' ? (record.period ? `${record.period}-01` : '')
+              : '';
+      const dateAttribute = rowDate ? ` data-admin-row-date="${escapeHTML(rowDate)}"` : '';
+      return `<tr data-record-row${dateAttribute} data-search="${escapeHTML(config.columns.map(([key]) => record[key]).join(' ').toLowerCase())}">
       <td data-label="No.">${index + 1}</td>
       ${photoCell}
       ${config.columns.map(([key, label, format]) => {
@@ -1480,8 +1487,9 @@
     const addActions = moduleId === 'products'
       ? `<button class="admin-button" type="button" data-action="open-admin-modal" data-module="products">Tambah Produk</button><button class="admin-button admin-button--quiet" type="button" data-action="open-admin-modal" data-module="products" data-product-type="service">Tambah Layanan Gym</button>`
       : `<button class="admin-button" type="button" data-action="open-admin-modal" data-module="${moduleId}">${addLabels[moduleId]}</button>`;
+    const dateFilterMarkup = ['employees', 'members', 'expenses', 'payroll'].includes(moduleId) ? adminDateFilterMarkup() : '';
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>${config.title}</h2><p>${config.description}</p></div><div class="admin-section-actions">${addActions}</div></div>${importMarkup}
-      <label class="admin-search"><span>Cari data</span><input class="form-control" type="search" data-table-search placeholder="Cari nama, kategori, atau status"></label>
+      <div class="admin-filter-row"><label class="admin-field"><span>Cari data</span><input class="form-control" type="search" data-table-search placeholder="Cari nama, kategori, atau status"></label>${dateFilterMarkup}</div>
       <div class="admin-table-wrap"><table class="admin-table"><thead><tr>${columns}<th scope="col">Aksi</th></tr></thead><tbody>${rows || `<tr><td class="admin-empty" colspan="${config.columns.length + (moduleId === 'members' ? 3 : 2)}">Belum ada data. Pilih ${escapeHTML(addLabels[moduleId].toLowerCase())} untuk mulai.</td></tr>`}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
@@ -1518,7 +1526,7 @@
       const employee = data.employees.find((entry) => String(entry.id || entry.id_user) === String(row.employeeId));
       return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Pegawai">${escapeHTML(employee?.name || employee?.nama_lengkap || 'Pegawai dihapus')}</td><td data-label="Jabatan">${escapeHTML(employee?.title || employee?.jabatan || 'Tidak tersedia')}</td><td data-label="Jam masuk">${escapeHTML(normalizeAttendanceTime(row.time))}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-attendance" data-id="${escapeHTML(row.id)}" aria-label="Ubah absensi pegawai">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-attendance" data-id="${escapeHTML(row.id)}" aria-label="Hapus absensi pegawai">Hapus</button></td></tr>`;
     }).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran pegawai. Waktu dibuat otomatis dan tidak dapat diubah.</p></div><div class="admin-section-actions"><button class="admin-button" type="button" data-action="open-employee-attendance">Tambah Absen Pegawai</button><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div></div><div class="admin-filter-row"><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Pegawai</th><th>Jabatan</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="8">Belum ada catatan absensi pegawai.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Pegawai</h2><p>Catat kehadiran pegawai. Waktu dibuat otomatis dan tidak dapat diubah.</p></div><div class="admin-section-actions"><button class="admin-button" type="button" data-action="open-employee-attendance">Tambah Absen Pegawai</button><button class="admin-button admin-button--quiet" type="button" data-action="open-qr">Generate QR pegawai</button></div></div><div class="admin-filter-row">${adminDateFilterMarkup()}<label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Sakit</option><option>Izin</option><option>Alfa</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Pegawai</th><th>Jabatan</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="8">Belum ada catatan absensi pegawai.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
 
@@ -1530,7 +1538,7 @@
       return `<tr data-attendance-row data-date="${escapeHTML(row.date)}" data-status="${escapeHTML(row.status)}" data-search="${escapeHTML(`${name} ${row.memberId} ${member?.no_telepon || ''}`.toLowerCase())}"><td data-label="No.">${index + 1}</td><td data-label="Tanggal">${escapeHTML(row.date)}</td><td data-label="Member">${escapeHTML(name)}</td><td data-label="Jam masuk">${escapeHTML(normalizeAttendanceTime(row.time))}</td><td data-label="Absen keluar">${row.checkOutTime ? 'Sudah absen keluar' : 'Belum absen keluar'}</td><td data-label="Status">${escapeHTML(row.status)}</td><td data-label="Aksi" class="admin-row-actions">${row.recordSource === 'manual' ? `<button class="admin-button admin-button--quiet" type="button" data-action="edit-member-attendance" data-id="${escapeHTML(row.id)}">Ubah</button>` : ''}<button class="admin-button admin-button--danger" type="button" data-action="delete-member-attendance" data-id="${escapeHTML(row.id)}">Hapus</button></td></tr>`;
     }).join('');
     const lookupOptions = users.map((user) => `<option value="${escapeHTML(user.id_user)}" data-name="${escapeHTML(user.nama_lengkap)}" data-phone="${escapeHTML(user.no_telepon || '')}">${escapeHTML(user.nama_lengkap)} · ${escapeHTML(user.id_user)} · ${escapeHTML(user.no_telepon || 'Tanpa telepon')}</option>`).join('');
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Waktu kehadiran dibuat otomatis dan tidak dapat diubah.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-attendance-date></label><label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Member</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="7">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Absensi Member</h2><p>Waktu kehadiran dibuat otomatis dan tidak dapat diubah.</p></div><button class="admin-button" type="button" data-action="open-member-attendance">Tambah Absen Member</button></div><div class="admin-filter-row"><label class="admin-field"><span>Cari member</span><input class="form-control" type="search" data-member-attendance-search placeholder="Nama, ID, atau nomor telepon"></label>${adminDateFilterMarkup()}<label class="admin-field"><span>Filter status</span><select class="form-select" data-attendance-status><option value="">Semua status</option><option>Hadir</option><option>Selesai</option></select></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Tanggal</th><th>Member</th><th>Jam masuk</th><th>Absen keluar</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${tableRows || '<tr><td class="admin-empty" colspan="7">Belum ada catatan kehadiran member.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article><template data-member-options>${lookupOptions}</template>`;
   }
 
 
@@ -1706,6 +1714,7 @@
     const selected = users.map((user) => `<option value="${escapeHTML(user.id_user)}"${String(user.id_user) === cashierMemberId ? ' selected' : ''}>${escapeHTML(user.nama_lengkap)}</option>`).join('');
     const cartRows = cashierCart.map((item, index) => `<tr><td data-label="No.">${index + 1}</td><td data-label="Item">${escapeHTML(item.name)}<small>${item.kind === 'service' ? 'Layanan Gym / PT' : 'F&B'}</small></td><td data-label="Jumlah">${item.quantity}</td><td data-label="Subtotal">${formatMoney(item.price * item.quantity)}</td><td data-label="Aksi"><button class="admin-button admin-button--danger" type="button" data-action="cart-remove" data-cart-key="${escapeHTML(item.cartKey)}" aria-label="Hapus ${escapeHTML(item.name)}">Hapus</button></td></tr>`).join('');
     const total = cashierCart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const changeAmount = Math.max(0, Number(cashierPaidAmount) - total);
     const filters = [
       ['all', 'Semua'],
       ['services', 'Layanan Gym / PT'],
@@ -1721,7 +1730,7 @@
       ['qris', 'QRIS'],
       ['gesek_tunai', 'Gesek Tunai'],
     ].map(([value, label]) => `<option value="${value}"${cashierPaymentMethod === value ? ' selected' : ''}>${label}</option>`).join('');
-    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan gym atau produk F&amp;B. Keduanya dapat digabung di keranjang.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>F&amp;B dan layanan dicatat pada riwayat transaksinya masing-masing.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
+    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan gym atau produk F&amp;B. Keduanya dapat digabung di keranjang.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>F&amp;B dan layanan dicatat pada riwayat transaksinya masing-masing.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div><span>Total</span><strong>${formatMoney(total)}</strong></div><div class="admin-cashier-paid"><span>Uang dibayar</span><div class="admin-cashier-paid-options" role="group" aria-label="Pilihan nominal pembayaran"><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="exact">Uang Pas</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="50000">50.000</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="100000">100.000</button></div><label class="admin-field"><span>Nominal manual (Rp)</span><input class="form-control" type="number" min="0" step="1000" value="${cashierPaidAmount || ''}" data-cashier-paid inputmode="numeric"></label></div><div class="admin-cashier-change"><span>Kembalian</span><strong data-cashier-change>${formatMoney(changeAmount)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
   }
 
   function transactionsMarkup(data) {
@@ -1800,7 +1809,7 @@
     ].join('');
     const pending = serviceRows.filter((item) => item.status === 'menunggu').length
       + cashierRows.filter((item) => !item.cashierId && item.status === 'menunggu').length;
-    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><div class="admin-filter-row"><label class="admin-field"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label><label class="admin-field"><span>Filter tanggal</span><input class="form-control" type="date" data-transaction-date-filter></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="9">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
+    return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><div class="admin-filter-row"><label class="admin-field"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label>${adminDateFilterMarkup()}</div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="9">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
   }
 
   function qrMarkup(data, role) {
@@ -2652,22 +2661,50 @@
     }
   }
 
+  function adminDateFilterMarkup() {
+    return `<div class="admin-period-filter"><label class="admin-field"><span>Jenis periode</span><select class="form-select" data-admin-date-type><option value="daily">Harian</option><option value="weekly">Mingguan</option><option value="monthly">Bulanan</option></select></label><label class="admin-field"><span>Tanggal/Minggu/Bulan</span><input class="form-control" type="date" data-admin-date-value></label></div>`;
+  }
+
+  function adminDateMatches(value, type, selected) {
+    if (!selected) return true;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(value || '').slice(0, 10))
+      ? String(value).slice(0, 10)
+      : reportBusinessDate(value);
+    if (!date) return false;
+    if (type === 'monthly') return date.slice(0, 7) === String(selected).slice(0, 7);
+    if (type === 'weekly') {
+      const anchor = new Date(`${String(selected).slice(0, 10)}T00:00:00Z`);
+      if (Number.isNaN(anchor.getTime())) return true;
+      const mondayOffset = (anchor.getUTCDay() + 6) % 7;
+      const start = new Date(anchor.getTime() - mondayOffset * 86400000).toISOString().slice(0, 10);
+      const end = new Date(anchor.getTime() + (6 - mondayOffset) * 86400000).toISOString().slice(0, 10);
+      return date >= start && date <= end;
+    }
+    return date === String(selected).slice(0, 10);
+  }
+
   function applyTableFilters(container) {
     const search = container.querySelector('[data-table-search]')?.value?.trim().toLowerCase() || '';
     const transactionDate = container.querySelector('[data-transaction-date-filter]')?.value || '';
     container.querySelectorAll('[data-transaction-row]').forEach((row) => {
-      const matchesDate = !transactionDate || row.dataset.transactionDate === transactionDate;
+      const adminDateType = container.querySelector('[data-admin-date-type]')?.value || 'daily';
+      const adminDateValue = container.querySelector('[data-admin-date-value]')?.value || '';
+      const matchesDate = adminDateMatches(row.dataset.transactionDate, adminDateType, adminDateValue);
       const matchesSearch = !search || String(row.dataset.search || row.textContent).toLowerCase().includes(search);
       row.hidden = !(matchesDate && matchesSearch);
     });
+    const adminDateType = container.querySelector('[data-admin-date-type]')?.value || 'daily';
+    const adminDateValue = container.querySelector('[data-admin-date-value]')?.value || '';
     container.querySelectorAll('[data-record-row]').forEach((row) => {
-      row.hidden = !String(row.dataset.search || row.textContent).toLowerCase().includes(search);
+      const matchesSearch = !search || String(row.dataset.search || row.textContent).toLowerCase().includes(search);
+      const matchesDate = !row.dataset.adminRowDate || adminDateMatches(row.dataset.adminRowDate, adminDateType, adminDateValue);
+      row.hidden = !(matchesSearch && matchesDate);
     });
-    const date = container.querySelector('[data-attendance-date]')?.value || '';
+    const date = container.querySelector('[data-admin-date-value]')?.value || container.querySelector('[data-attendance-date]')?.value || '';
     const status = container.querySelector('[data-attendance-status]')?.value || '';
     const memberSearch = container.querySelector('[data-member-attendance-search]')?.value?.trim().toLowerCase() || '';
     container.querySelectorAll('[data-attendance-row]').forEach((row) => {
-      const matchesDate = !date || row.dataset.date === date;
+      const matchesDate = !date || adminDateMatches(row.dataset.date, container.querySelector('[data-admin-date-type]')?.value || 'daily', date);
       const matchesStatus = !status || row.dataset.status === status || row.textContent.includes(status);
       const matchesName = !memberSearch || String(row.dataset.search || '').includes(memberSearch);
       row.hidden = !(matchesDate && matchesStatus && matchesName);
@@ -2838,7 +2875,14 @@
 
     main.addEventListener('input', (event) => {
       const container = event.target.closest?.('[data-admin-content]');
-      if (container && event.target.matches?.('[data-table-search], [data-member-attendance-search], [data-transaction-date-filter]')) {
+      if (container && event.target.dataset?.cashierPaid !== undefined) {
+        cashierPaidAmount = Math.max(0, Number(event.target.value) || 0);
+        const total = cashierCart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        const change = container.querySelector('[data-cashier-change]');
+        if (change) change.textContent = formatMoney(Math.max(0, cashierPaidAmount - total));
+        return;
+      }
+      if (container && event.target.matches?.('[data-table-search], [data-member-attendance-search], [data-transaction-date-filter], [data-admin-date-type], [data-admin-date-value]')) {
         const previousTimer = pendingFilterTimers.get(container);
         if (previousTimer) (root.clearTimeout || clearTimeout)(previousTimer);
         pendingFilterTimers.set(container, (root.setTimeout || setTimeout)(() => applyTableFilters(container), 150));
@@ -2857,6 +2901,13 @@
       }
       if (event.target.matches?.('[data-cashier-method]')) {
         cashierPaymentMethod = event.target.value || 'tunai';
+        return;
+      }
+      if (event.target.matches?.('[data-cashier-paid]')) {
+        cashierPaidAmount = Math.max(0, Number(event.target.value) || 0);
+        const total = cashierCart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        const change = container.querySelector('[data-cashier-change]');
+        if (change) change.textContent = formatMoney(Math.max(0, cashierPaidAmount - total));
         return;
       }
       if (event.target.matches?.('[data-member-import-file]')) {
@@ -2905,7 +2956,14 @@
         event.target.value = '';
         return;
       }
-      if (event.target.matches?.('[data-attendance-date], [data-attendance-status], [data-transaction-date-filter]')) applyTableFilters(container);
+      if (event.target.matches?.('[data-admin-date-type]')) {
+        const dateInput = container.querySelector('[data-admin-date-value]');
+        if (dateInput) {
+          dateInput.type = event.target.value === 'monthly' ? 'month' : 'date';
+          dateInput.value = '';
+        }
+        applyTableFilters(container);
+      } else if (event.target.matches?.('[data-attendance-date], [data-attendance-status], [data-transaction-date-filter], [data-admin-date-value]')) applyTableFilters(container);
     });
     main.addEventListener('submit', async (event) => {
       const memberImportForm = event.target.closest?.('[data-member-import-form]');
@@ -3347,6 +3405,12 @@
         } catch (error) {
           setNotice(currentContainer, error.message || 'Bukti pesanan tidak dapat dihapus. Coba lagi.');
         }
+      } else if (action === 'cashier-paid-option') {
+        const total = cashierCart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+        cashierPaidAmount = target.dataset.cashierPaidOption === 'exact'
+          ? total
+          : Number(target.dataset.cashierPaidOption) || 0;
+        renderActive('cashier');
       } else if (action === 'cart-add') {
         const product = currentAdminData.products.find((item) => item.id === id);
         if (!product || product.productType !== 'product' || product.status !== 'Aktif' || Number(product.stock) < 1) return;
@@ -3406,6 +3470,7 @@
           cashierCart = [];
           cashierMemberId = '';
           cashierPaymentMethod = 'tunai';
+          cashierPaidAmount = 0;
           await renderActive('cashier');
           const saleIds = [result?.sale_id, result?.service_sale_id].filter(Boolean).map(String);
           const sales = [...currentAdminData.serviceSales, ...currentAdminData.sales]

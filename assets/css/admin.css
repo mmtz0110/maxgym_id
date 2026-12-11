@@ -422,6 +422,13 @@ html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file
 .admin-checkout { display: grid; gap: 12px; margin-top: 16px; }
 .admin-checkout > div { display: flex; justify-content: space-between; color: #475569; }
 .admin-checkout > div strong { color: #111827; font-size: 20px; }
+.admin-period-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.admin-period-filter .admin-field { width: min(240px, 100%); }
+.admin-cashier-paid { display: grid; gap: 8px; }
+.admin-cashier-paid-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-cashier-paid-options .admin-button { flex: 1 1 96px; }
+.admin-cashier-paid .admin-field { width: 100%; }
+.admin-cashier-change { display: flex; align-items: baseline; justify-content: space-between; }
 .admin-qr-controls { align-items: end; margin-bottom: 18px; }
 .admin-qr-controls .admin-field { flex: 1; min-width: 220px; }
 .admin-qr-output { display: grid; justify-items: start; gap: 10px; padding: 20px; border: 1px dashed #b9c3d0; border-radius: 8px; background: #f8fafc; }
