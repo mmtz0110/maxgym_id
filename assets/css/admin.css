@@ -410,6 +410,15 @@ html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file
 .admin-queue .admin-section-heading strong { color: #9a5b00; }
 .admin-filter-row { align-items: end; margin: 16px 0; }
 .admin-filter-row .admin-field { width: min(100%, 250px); }
+.admin-filter-row--period-search { justify-content: space-between; }
+.admin-filter-row--period-search .admin-period-filter { flex: 1 1 520px; }
+.admin-filter-row--period-search .admin-filter-search { width: min(380px, 100%); margin-left: auto; }
+@media (max-width: 767px) {
+  .admin-filter-row--period-search { align-items: stretch; }
+  .admin-filter-row--period-search .admin-period-filter,
+  .admin-filter-row--period-search .admin-filter-search { flex-basis: 100%; width: 100%; }
+  .admin-filter-row--period-search .admin-filter-search { margin-left: 0; }
+}
 .admin-shortcuts { display: flex; flex-wrap: wrap; gap: 10px; }
 .admin-shortcut { min-height: 46px; border: 1px solid #d7dde5; border-radius: 6px; padding: 10px 14px; color: #263244; background: #fff; font-weight: 700; }
 .admin-shortcut:hover { border-color: #f97316; color: #b94700; }
