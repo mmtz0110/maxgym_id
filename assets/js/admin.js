@@ -4374,14 +4374,26 @@
         } else {
           const date = container.querySelector('[data-payout-date]')?.value || localTimestamp().date;
           const values = valuesFromForm(form);
-          unwrapAdminResult(await adminDataAccess().insertAdminRecord('payout_report_rows', {
+          const name = String(values.name || '').trim();
+          const amount = Number(values.amount);
+          if (!name) throw new Error('Nama penerima pencairan harus diisi.');
+          if (!Number.isFinite(amount) || amount < 0) throw new Error('Jumlah pencairan harus valid.');
+          if (!date) throw new Error('Tanggal pencairan harus diisi.');
+          const inserted = unwrapAdminResult(await adminDataAccess().insertAdminRecord('payout_report_rows', {
             payout_date: date,
-            description: values.name.trim(),
-            amount: Number(values.amount),
+            description: name,
+            amount,
             payment_method: values.method,
           }));
+          const insertedId = inserted?.id || `PCA-${Date.now()}`;
+          currentAdminData.reportRows = [
+            { id: insertedId, date, name, amount, method: values.method },
+            ...(currentAdminData.reportRows || []).filter((row) => row.id !== insertedId),
+          ];
+          form.reset?.();
           await renderActive('reports');
-          setTaskSixNotice(doc.querySelector('[data-admin-module-panel="reports"] [data-admin-content]'), 'Baris pencairan manual tersimpan.', false, '[data-report-notice]');
+          const payoutCard = doc.querySelector('[data-admin-module-panel="reports"] [data-report-card="pencairan-akhir"]');
+          setTaskSixNotice(payoutCard, 'Baris pencairan manual tersimpan.', false, '[data-report-notice]');
         }
       } catch (error) {
         const noticeSelector = form.matches('[data-pencairan-form]') ? '[data-report-notice]' : '[data-qr-category-notice]';
