@@ -396,6 +396,7 @@
   let cashierPaymentMethod = 'tunai';
   let cashierPaidAmount = 0;
   let latestQrTimestamp = 0;
+  let pendingDeleteAction = null;
   const EMPTY_ADMIN_DATA = Object.freeze({
     users: [], employees: [], staff: [], employeeAttendance: [], memberAttendance: [],
     guardAttendance: [], products: [], expenses: [], payroll: [],
@@ -829,17 +830,8 @@
         subtotal: item.subtotal,
       })),
     }));
-    const serviceSales = (workspace.service_sales || []).map((sale) => ({
-      id: sale.id,
-      code: sale.code,
-      memberId: sale.member_id,
-      customer: users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Member',
-      cashierId: sale.cashier_id,
-      method: sale.payment_method,
-      total: sale.total_amount,
-      status: sale.status,
-      date: sale.created_at,
-      items: serviceSaleItems.filter((item) => item.service_sale_id === sale.id).map((item) => ({
+    const serviceSales = (workspace.service_sales || []).map((sale) => {
+      const items = serviceSaleItems.filter((item) => item.service_sale_id === sale.id).map((item) => ({
         id: item.product_id || item.offering_id || item.service_transaction_id,
         serviceTransactionId: item.service_transaction_id,
         name: item.offering_name,
@@ -847,8 +839,23 @@
         price: item.unit_price,
         quantity: item.quantity,
         subtotal: item.subtotal,
-      })),
-    }));
+      }));
+      const isDailyNonMember = !sale.member_id && items.some((item) => item.kind === 'daily_non_member');
+      return {
+      id: sale.id,
+      code: sale.code,
+      memberId: sale.member_id,
+      customer: sale.member_id
+        ? users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Member'
+        : isDailyNonMember ? 'Non-member' : 'Pembeli umum',
+      cashierId: sale.cashier_id,
+      method: sale.payment_method,
+      total: sale.total_amount,
+      status: sale.status,
+      date: sale.created_at,
+      items,
+      };
+    });
     const qrRecords = (workspace.qr_codes || []).map((record) => {
       const source = record.category === 'pegawai'
         ? employees.find((employee) => employee.id === record.employee_id)
@@ -1008,7 +1015,7 @@
     const transactions = (Array.isArray(transaction) ? transaction : [transaction]).filter(Boolean);
     if (!transactions.length || !modal || !preview) return false;
     const receiptTransaction = transactions.length === 1 ? transactions[0] : {
-      code: transactions.map((item) => item.code || item.id).join(' + '),
+      code: transactions[0].code || transactions[0].id,
       date: transactions[0].date,
       customer: transactions[0].customer,
       method: transactions[0].method,
@@ -1033,6 +1040,22 @@
       modal.setAttribute?.('aria-hidden', 'false');
       if (modal.style) modal.style.display = 'block';
     }
+    return true;
+  }
+
+  function openDeleteConfirmation(title, description, action, doc = root.document) {
+    pendingDeleteAction = action;
+    const modal = doc?.querySelector?.('#admin-delete-confirm-modal');
+    if (!modal) return false;
+    const titleElement = modal.querySelector('[data-admin-delete-confirm-title]')
+      || modal.querySelector('#admin-delete-confirm-title');
+    const descriptionElement = modal.querySelector('[data-admin-delete-confirm-description]');
+    if (titleElement) titleElement.textContent = title;
+    if (descriptionElement) descriptionElement.textContent = description;
+    pendingDeleteAction = action;
+    const Modal = root.bootstrap?.Modal;
+    if (Modal?.getOrCreateInstance) Modal.getOrCreateInstance(modal).show?.();
+    else modal.classList?.add('show');
     return true;
   }
 
@@ -1774,7 +1797,7 @@
       ['qris', 'QRIS'],
       ['gesek_tunai', 'Gesek Tunai'],
     ].map(([value, label]) => `<option value="${value}"${cashierPaymentMethod === value ? ' selected' : ''}>${label}</option>`).join('');
-    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan gym atau produk F&amp;B. Keduanya dapat digabung di keranjang.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>F&amp;B dan layanan dicatat pada riwayat transaksinya masing-masing.</p></div></div><label class="admin-field"><span>Member (wajib untuk layanan; opsional untuk F&amp;B)</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div class="admin-cashier-paid"><label class="admin-field"><span>Nominal manual (Rp)</span><input class="form-control" type="number" min="0" step="1000" value="${cashierPaidAmount || ''}" data-cashier-paid inputmode="numeric"></label><span>Uang dibayar</span><div class="admin-cashier-paid-options" role="group" aria-label="Pilihan nominal pembayaran"><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="exact">Uang Pas</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="50000">50.000</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="100000">100.000</button></div></div><div class="admin-cashier-total"><span>Total</span><strong>${formatMoney(total)}</strong></div><div class="admin-cashier-change"><span>Kembalian</span><strong data-cashier-change>${formatMoney(changeAmount)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
+    return `<div class="admin-cashier-layout"><article class="admin-surface"><div class="admin-section-heading"><div><h2>Katalog</h2><p>Pilih layanan gym atau produk F&amp;B. Keduanya dapat digabung di keranjang.</p></div></div><div class="admin-section-actions" role="group" aria-label="Filter katalog kasir">${filters}</div><div class="admin-product-list">${productRows}${serviceRows}${emptyCatalog}</div></article><article class="admin-surface"><div class="admin-section-heading"><div><h2>Keranjang dan pembayaran</h2><p>F&amp;B dan layanan dicatat pada riwayat transaksinya masing-masing.</p></div></div><label class="admin-field"><span>Member hanya wajib untuk Gym/Personal Trainer; tidak wajib untuk Visit harian</span><select class="form-select" data-cashier-member><option value="">Pembeli umum / Pilih member</option>${selected}</select></label><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Item</th><th>Jumlah</th><th>Subtotal</th><th>Aksi</th></tr></thead><tbody>${cartRows || '<tr><td class="admin-empty" colspan="5">Keranjang masih kosong. Pilih layanan atau produk dari katalog.</td></tr>'}</tbody></table></div><div class="admin-checkout"><label class="admin-field"><span>Metode bayar</span><select class="form-select" data-cashier-method>${paymentOptions}</select></label><div class="admin-cashier-paid"><label class="admin-field"><span>Nominal manual (Rp)</span><input class="form-control" type="number" min="0" step="1000" value="${cashierPaidAmount || ''}" data-cashier-paid inputmode="numeric"></label><span>Uang dibayar</span><div class="admin-cashier-paid-options" role="group" aria-label="Pilihan nominal pembayaran"><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="exact">Uang Pas</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="50000">50.000</button><button class="admin-button admin-button--quiet" type="button" data-action="cashier-paid-option" data-cashier-paid-option="100000">100.000</button></div></div><div class="admin-cashier-total"><span>Total</span><strong>${formatMoney(total)}</strong></div><div class="admin-cashier-change"><span>Kembalian</span><strong data-cashier-change>${formatMoney(changeAmount)}</strong></div><button class="admin-button" type="button" data-action="checkout" ${total ? '' : 'disabled'}>Selesaikan transaksi</button><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></div></article></div>`;
   }
 
   function transactionsMarkup(data) {
@@ -1834,12 +1857,16 @@
         ['disetujui', 'Selesai'].includes(item.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(item.id)}" data-table="service_sales">Lihat struk</button>` : '',
         `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Hapus</button>`,
       ].filter(Boolean).join('');
-      records.push({ date: item.date, code: normalizeCode(item.code, item.id, item.date), kind: `Penjualan layanan · ${cashierPaymentLabel(item.method)}`, customer: item.customer || 'Member', details, total: item.total, status: item.status, actions });
+      const isDailyNonMember = !item.memberId && details.some((line) => line.kind === 'daily_non_member');
+      const customer = isDailyNonMember ? 'Non-member' : item.customer || 'Member';
+      records.push({ date: item.date, code: normalizeCode(item.code, item.id, item.date), kind: `Penjualan layanan · ${cashierPaymentLabel(item.method)}`, customer, details, total: item.total, status: item.status, actions });
     });
 
     mixedRows.forEach(({ serviceSale, productSale }) => {
       const details = [...(serviceSale.items || []), ...(productSale.items || [])];
-      const customer = productSale.customer || serviceSale.customer || 'Pembeli umum';
+      const customer = serviceSale.customer === 'Non-member'
+        ? 'Non-member'
+        : productSale.customer || serviceSale.customer || 'Pembeli umum';
       const actions = [
         `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="sales" data-id="${escapeHTML(productSale.id)}" data-secondary-table="service_sales" data-secondary-id="${escapeHTML(serviceSale.id)}">Edit</button>`,
         ['disetujui', 'Selesai'].includes(productSale.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(productSale.id)}" data-table="sales">Lihat struk</button>` : '',
@@ -3233,6 +3260,7 @@
     });
 
     main.addEventListener('click', async (event) => {
+      const doc = options.document || root.document;
       const target = event.target.closest?.('[data-action], [data-go-module]')
         || event.target.closest?.('[data-cashier-filter]');
       if (!target) return;
@@ -3298,16 +3326,28 @@
         } catch (error) {
           setNotice(currentContainer, error.message || 'QR tidak dapat ditampilkan.');
         }
+      } else if (action === 'confirm-delete') {
+        const actionToRun = pendingDeleteAction;
+        pendingDeleteAction = null;
+        root.bootstrap?.Modal?.getInstance(doc.querySelector('#admin-delete-confirm-modal'))?.hide?.();
+        if (typeof actionToRun === 'function') await actionToRun();
       } else if (action === 'delete-transaction') {
-        try {
-          unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.table, id));
-          if (target.dataset.secondaryTable && target.dataset.secondaryId) {
-            unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.secondaryTable, target.dataset.secondaryId));
-          }
-          await renderActive('transactions');
-        } catch (error) {
-          setNotice(currentContainer, error.message || 'Transaksi tidak dapat dihapus.');
-        }
+        openDeleteConfirmation(
+          'Hapus transaksi?',
+          'Transaksi dan data terkait akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.',
+          async () => {
+            try {
+              unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.table, id));
+              if (target.dataset.secondaryTable && target.dataset.secondaryId) {
+                unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.secondaryTable, target.dataset.secondaryId));
+              }
+              await renderActive('transactions');
+            } catch (error) {
+              setNotice(currentContainer, error.message || 'Transaksi tidak dapat dihapus.');
+            }
+          },
+          doc,
+        );
       } else if (action === 'edit-record' || action === 'delete-record') {
         const config = RECORD_MODULES[target.dataset.module];
         if (!config) return;
@@ -3325,10 +3365,17 @@
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal(target.dataset.module, id);
         } else {
-          try {
-            await deleteAdminRecord(target.dataset.module, id, record);
-            await renderActive(target.dataset.module);
-          } catch (error) { setNotice(currentContainer, error.message || 'Data gagal dihapus.'); }
+          openDeleteConfirmation(
+            'Hapus data?',
+            `${record.nama_lengkap || record.name || record.description || 'Data ini'} akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`,
+            async () => {
+              try {
+                await deleteAdminRecord(target.dataset.module, id, record);
+                await renderActive(target.dataset.module);
+              } catch (error) { setNotice(currentContainer, error.message || 'Data gagal dihapus.'); }
+            },
+            doc,
+          );
         }
       } else if (action === 'toggle-status-record') {
         const record = target.dataset.module === 'members'
@@ -3872,7 +3919,7 @@
     { type: 'absen-member-pt', title: 'Laporan Absen Member PT', columns: ['Nama Member', 'Tanggal', 'Absen Masuk', 'Status Keluar', 'Status'] },
     { type: 'data-pegawai', title: 'Laporan Data Pegawai', columns: ['NIP', 'Nama', 'Jenis Kelamin (JK)', 'No HP', 'Jabatan'] },
     { type: 'data-member', title: 'Laporan Data Member', columns: ['Nomor Member', 'Nama Lengkap', 'Email', 'No Telepon', 'Tanggal Lahir', 'Tempat Lahir', 'Jenis Kelamin (JK)', 'Alamat', 'Tanggal Join', 'Tanggal Expired'] },
-    { type: 'transaksi', title: 'Laporan Transaksi', columns: ['Kode', 'Jenis', 'Pembeli', 'Tanggal', 'Item', 'Quantity', 'Total', 'Status'] },
+    { type: 'transaksi', title: 'Laporan Transaksi', columns: ['Kode', 'Jenis', 'Pembeli', 'Tanggal', 'Rincian', 'Total', 'Status'] },
     { type: 'keuangan', title: 'Laporan Keuangan', columns: ['Tanggal', 'Jenis', 'Keterangan', 'Pemasukan', 'Pengeluaran', 'Selisih'] },
     { type: 'gaji', title: 'Laporan Gaji', columns: ['Pegawai', 'Periode', 'Gaji Pokok', 'Bonus', 'Total', 'Status'] },
     { type: 'keseluruhan', title: 'Laporan Keseluruhan', columns: ['Tanggal', 'Bagian', 'ID', 'Nama atau Keterangan', 'Status', 'Nilai'] },
@@ -3972,9 +4019,11 @@
     const serviceSales = data.serviceSales || [];
     const sales = data.sales || [];
     const normalizeReportCode = (code, id, date) => {
-      const raw = String(code || id || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const rawCode = String(code || id || '').trim();
+      if (/^TRX-[A-Za-z0-9-]+$/i.test(rawCode)) return rawCode.toUpperCase();
+      const raw = rawCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
       const dateCode = String(date || '').slice(0, 10).replace(/-/g, '') || '00000000';
-      const suffix = raw.match(/[A-Z0-9]{6,}$/)?.[0].slice(-8) || raw.slice(-8) || '00000000';
+      const suffix = raw.match(/[A-Za-z0-9]{6,}$/)?.[0].slice(-8) || raw.slice(-8) || '00000000';
       return `TRX-${dateCode}-${suffix}`;
     };
     const linkedServiceTransactionIds = new Set(serviceSales.flatMap((sale) => sale.items || [])
@@ -4062,10 +4111,64 @@
         date: record.joinDate || record.createdAt || record.created_at,
       }, selectedPeriod)).map((record) => [record.memberNumber ? `MEM-${record.memberNumber}` : '', record.nama_lengkap || '', record.email || '', record.no_telepon || '', record.tanggal_lahir || '', record.tempat_lahir || '', record.jenis_kelamin || '', record.alamat || '', record.joinDate || '', record.expirationDate || '']);
     } else if (type === 'transaksi') {
-      rows = transactionLines.filter((record) => reportDateMatches(record, selectedPeriod)).map((record) => [
-        record.code || '', record.kind, record.customer, reportBusinessDate(record.date), record.itemName,
-        String(record.quantity), formatMoney(record.subtotal), record.status || '',
-      ]);
+      const groupedTransactions = new Map();
+      transactions
+        .filter((record) => reportDateMatches(record, selectedPeriod))
+        .forEach((record) => {
+          const code = record.code || '';
+          const customer = record.customer || 'Pembeli umum';
+          const dateKey = reportBusinessDate(record.date);
+          const groupKey = `${code}|${customer}|${dateKey}`;
+          const existing = groupedTransactions.get(groupKey);
+          const items = record.items?.length ? record.items : [{
+            name: record.kind,
+            quantity: 1,
+            subtotal: record.total,
+          }];
+          if (!existing) {
+            groupedTransactions.set(groupKey, {
+              code,
+              kind: record.kind,
+              customer,
+              date: record.date,
+              items,
+              total: Number(record.total || 0),
+              status: record.status || '',
+              sourceTypes: [record.sourceType],
+            });
+            return;
+          }
+          items.forEach((item) => {
+            const duplicate = existing.items.some((existingItem) =>
+              String(existingItem.name || '').trim().toLowerCase() === String(item.name || '').trim().toLowerCase()
+              && Number(existingItem.quantity) === Number(item.quantity)
+              && Number(existingItem.subtotal ?? existingItem.price ?? 0) === Number(item.subtotal ?? item.price ?? 0));
+            if (!duplicate) existing.items.push(item);
+          });
+          existing.total += Number(record.total || 0);
+          existing.sourceTypes.push(record.sourceType);
+          if (record.customer && record.customer !== 'Pembeli umum') existing.customer = record.customer;
+          if (!existing.status && record.status) existing.status = record.status;
+          if (record.sourceTypes === undefined || existing.sourceTypes.length > 1) {
+            existing.kind = 'Kasir campuran';
+          }
+        });
+      rows = [...groupedTransactions.values()].map((record) => {
+        const detailLines = record.items.map((item) => {
+          const quantity = Number(item.quantity) || 1;
+          const subtotal = Number(item.subtotal ?? Number(item.price || 0) * quantity);
+          return `${item.name || record.kind} × ${quantity} · ${formatMoney(subtotal)}`;
+        });
+        return [
+          record.code,
+          record.kind,
+          record.customer,
+          reportBusinessDate(record.date),
+          detailLines.join('\n'),
+          formatMoney(record.total),
+          record.status,
+        ];
+      });
     } else if (type === 'keuangan') {
       rows = [
         ...approvedTransactions.filter((record) => reportDateMatches({ date: record.incomeDate }, selectedPeriod))
@@ -4405,7 +4508,8 @@
   function reportTable(report) {
     if (report.finance) return financialStatementMarkup(report);
     const numberedReport = reportWithRowNumbers(report);
-    return `<table><caption>${escapeHTML(numberedReport.title)}: ${escapeHTML(report.periodLabel || numberedReport.period)}</caption><thead><tr>${numberedReport.columns.map((column) => `<th scope="col">${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${numberedReport.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${numberedReport.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
+    const detailColumnIndex = numberedReport.columns.indexOf('Rincian');
+    return `<table><caption>${escapeHTML(numberedReport.title)}: ${escapeHTML(report.periodLabel || numberedReport.period)}</caption><thead><tr>${numberedReport.columns.map((column) => `<th scope="col">${escapeHTML(column)}</th>`).join('')}</tr></thead><tbody>${numberedReport.rows.map((row) => `<tr>${row.map((cell, index) => `<td>${index === detailColumnIndex ? escapeHTML(cell).replace(/\n/g, '<br>') : escapeHTML(cell)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${numberedReport.columns.length}">Tidak ada data untuk periode ini.</td></tr>`}</tbody></table>`;
   }
 
   function downloadReportCsv(report) {
