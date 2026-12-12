@@ -523,8 +523,17 @@
   function buildReceiptMarkup(transaction, details = {}, mode = 'digital') {
     if (!transaction || typeof transaction !== 'object') return null;
     const printMode = mode === 'print';
-    const code = transaction.code || transaction.kode_transaksi || transaction.id_transaksi || transaction.id || '-';
     const date = transaction.date || transaction.tgl_transaksi || transaction.created_at || '-';
+    const rawCode = transaction.code || transaction.kode_transaksi || transaction.id_transaksi || transaction.id || '-';
+    const code = String(rawCode).startsWith('TRX-')
+      ? String(rawCode)
+      : (() => {
+          const dateCode = String(date).slice(0, 10).replace(/-/g, '') || '00000000';
+          const parts = String(rawCode).split('-').filter(Boolean);
+          const suffix = (parts.length > 1 ? parts[parts.length - 1] : String(rawCode))
+            .replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(-8) || '00000000';
+          return `TRX-${dateCode}-${suffix}`;
+        })();
     const total = Number(transaction.total ?? transaction.total_bayar ?? 0);
     const rawPaymentMethod = transaction.method
       || transaction.paymentMethod
@@ -542,7 +551,7 @@
       || transaction.member
       || transaction.customer
       || transaction.nama_member
-      || 'Member';
+      || 'Pembeli umum';
     const items = Array.isArray(transaction.items) ? transaction.items : [];
     const lines = items.map((item) => {
       const quantity = Number(item.quantity ?? item.qty ?? 1);
@@ -565,7 +574,7 @@
     const gymName = String(details.gymName || '3DGYM Performance').replace(/\bmax\s?gym\b/gi, '3DGYM');
     return `<section class="${printMode ? 'admin-print-receipt' : 'member-receipt member-receipt--digital'}" aria-label="Struk pembayaran">
       <header><h1>${escapeHTML(gymName)}</h1><p>Bukti pembayaran</p></header>
-      <dl><div><dt>Kode transaksi</dt><dd>${escapeHTML(code)}</dd></div><div><dt>Tanggal</dt><dd>${escapeHTML(date)}</dd></div><div><dt>Member</dt><dd>${escapeHTML(member)}</dd></div></dl>
+      <dl><div><dt>Kode transaksi</dt><dd>${escapeHTML(code)}</dd></div><div><dt>Tanggal</dt><dd>${escapeHTML(date)}</dd></div><div><dt>Pembeli</dt><dd>${escapeHTML(member)}</dd></div></dl>
       <table><thead><tr><th>Item / tarif</th><th>Jumlah</th><th>Subtotal</th></tr></thead><tbody>${lines.join('')}</tbody></table>
       <p class="receipt-payment">Metode pembayaran: ${escapeHTML(paymentMethod)}</p>
       <p class="receipt-total"><span>Total</span><strong>${printMode ? formatRupiah(total).replace(/\s/g, '') : formatRupiah(total)}</strong></p>
