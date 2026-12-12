@@ -809,8 +809,8 @@
       code: sale.code,
       id_user: sale.member_id,
       customer: sale.member_id
-        ? users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Pembeli umum'
-        : sale.guest_name || 'Pembeli umum',
+        ? users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Non-member'
+        : sale.guest_name || 'Non-member',
       guestName: sale.guest_name || '',
       guestEmail: sale.guest_email || '',
       guestOrder: !sale.member_id && Boolean(sale.guest_name),
@@ -847,7 +847,7 @@
       memberId: sale.member_id,
       customer: sale.member_id
         ? users.find((user) => user.id_user === sale.member_id)?.nama_lengkap || 'Member'
-        : isDailyNonMember ? 'Non-member' : 'Pembeli umum',
+        : isDailyNonMember ? 'Non-member' : 'Non-member',
       cashierId: sale.cashier_id,
       method: sale.payment_method,
       total: sale.total_amount,
@@ -1025,7 +1025,7 @@
     };
     const receiptMarkup = buildReceipt(receiptTransaction, {
       gymName: data.settings?.gymName || '3DGYM Performance',
-      member: receiptTransaction.customer || 'Pembeli umum',
+      member: receiptTransaction.customer || 'Non-member',
     });
     preview.innerHTML = receiptMarkup;
     modal.dataset.transactionId = transactions.length === 1
@@ -1076,7 +1076,7 @@
 
     const memberSelect = form.elements?.namedItem?.('memberId');
     if (memberSelect) {
-      memberSelect.innerHTML = `<option value="">Pembeli umum</option>${(data.users || []).map((user) => `<option value="${escapeHTML(user.id_user)}">${escapeHTML(user.nama_lengkap)}</option>`).join('')}`;
+      memberSelect.innerHTML = `<option value="">Non-member</option>${(data.users || []).map((user) => `<option value="${escapeHTML(user.id_user)}">${escapeHTML(user.nama_lengkap)}</option>`).join('')}`;
     }
     form.elements.namedItem('table').value = table;
     form.elements.namedItem('id').value = id;
@@ -1866,7 +1866,7 @@
       const details = [...(serviceSale.items || []), ...(productSale.items || [])];
       const customer = serviceSale.customer === 'Non-member'
         ? 'Non-member'
-        : productSale.customer || serviceSale.customer || 'Pembeli umum';
+        : productSale.customer || serviceSale.customer || 'Non-member';
       const actions = [
         `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="sales" data-id="${escapeHTML(productSale.id)}" data-secondary-table="service_sales" data-secondary-id="${escapeHTML(serviceSale.id)}">Edit</button>`,
         ['disetujui', 'Selesai'].includes(productSale.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(productSale.id)}" data-table="sales">Lihat struk</button>` : '',
@@ -1889,7 +1889,7 @@
         ...(isGuestOrder && item.status === 'Selesai' && item.receiptEmailStatus === 'failed' ? [`<button class="admin-button admin-button--quiet" type="button" data-action="retry-product-receipt" data-id="${escapeHTML(item.id)}">Kirim ulang struk</button>`] : []),
         `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="sales" data-id="${escapeHTML(item.id)}">Hapus</button>`,
       ].filter(Boolean).join('');
-      let customer = isGuestOrder ? item.guestName : item.customer || 'Pembeli umum';
+      let customer = isGuestOrder ? item.guestName : item.customer || 'Non-member';
       if (isGuestOrder && item.guestEmail) customer += `<small class="admin-guest-email">${escapeHTML(item.guestEmail)}</small>`;
       const kind = isGuestOrder ? `Pesanan produk tamu · ${paymentMethod}` : isMemberOrder ? `Pesanan produk member · ${paymentMethod}` : `Penjualan produk · ${paymentMethod}`;
       const receiptStatus = isGuestOrder ? item.receiptEmailStatus === 'sent' ? 'Email terkirim' : item.receiptEmailStatus === 'failed' ? 'Pengiriman struk gagal' : item.status === 'Selesai' ? 'Struk email belum dikirim' : 'Struk dikirim setelah persetujuan' : '';
@@ -4062,7 +4062,7 @@
         sourceType: 'sale',
         code: normalizeReportCode(record.code, record.id, record.date),
         kind: `Penjualan produk · ${cashierPaymentLabel(record.method)}`,
-        customer: record.customer || users.find((user) => user.id_user === (record.id_user || record.member_id))?.nama_lengkap || 'Pembeli umum',
+        customer: record.customer || users.find((user) => user.id_user === (record.id_user || record.member_id))?.nama_lengkap || 'Non-member',
         date: record.date,
         incomeDate: record.cashierId ? record.date : record.reviewedAt || record.date,
         total: Number(record.total || 0),
@@ -4116,7 +4116,7 @@
         .filter((record) => reportDateMatches(record, selectedPeriod))
         .forEach((record) => {
           const code = record.code || '';
-          const customer = record.customer || 'Pembeli umum';
+          const customer = record.customer || 'Non-member';
           const dateKey = reportBusinessDate(record.date);
           const groupKey = `${code}|${customer}|${dateKey}`;
           const existing = groupedTransactions.get(groupKey);
@@ -4147,7 +4147,7 @@
           });
           existing.total += Number(record.total || 0);
           existing.sourceTypes.push(record.sourceType);
-          if (record.customer && record.customer !== 'Pembeli umum') existing.customer = record.customer;
+          if (record.customer && record.customer !== 'Non-member') existing.customer = record.customer;
           if (!existing.status && record.status) existing.status = record.status;
           if (record.sourceTypes === undefined || existing.sourceTypes.length > 1) {
             existing.kind = 'Kasir campuran';
