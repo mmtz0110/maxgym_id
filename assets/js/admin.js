@@ -1824,11 +1824,12 @@
     const mixedRows = [];
     serviceSaleRows.forEach((serviceSale) => {
       const productSale = cashierRows.find((sale) => !mixedIds.has(sale.id)
-        && String(serviceSale.memberId || sale.id_user || sale.memberId || '')
         && String(sale.id_user || sale.memberId || '') === String(serviceSale.memberId || '')
         && String(sale.date || '').slice(0, 16) === String(serviceSale.date || '').slice(0, 16)
         && String(sale.method || '') === String(serviceSale.method || '')
         && String(sale.status || '') === String(serviceSale.status || '')
+        && String(sale.code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+          === String(serviceSale.code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()
         && sale.cashierId);
       if (!productSale) return;
       mixedIds.add(productSale.id);
@@ -1872,7 +1873,7 @@
         ['disetujui', 'Selesai'].includes(productSale.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(productSale.id)}" data-table="sales">Lihat struk</button>` : '',
         `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="sales" data-id="${escapeHTML(productSale.id)}" data-secondary-table="service_sales" data-secondary-id="${escapeHTML(serviceSale.id)}">Hapus</button>`,
       ].filter(Boolean).join('');
-      records.push({ date: productSale.date, code: normalizeCode(productSale.code || serviceSale.code, productSale.id, productSale.date), kind: `Kasir campuran · ${cashierPaymentLabel(productSale.method)}`, customer, details, total: Number(productSale.total || 0) + Number(serviceSale.total || 0), status: productSale.status, actions });
+      records.push({ date: productSale.date, code: normalizeCode(productSale.code || serviceSale.code, productSale.id, productSale.date), kind: `Penjualan campuran · ${cashierPaymentLabel(productSale.method)}`, customer, details, total: Number(productSale.total || 0) + Number(serviceSale.total || 0), status: productSale.status, actions });
     });
 
     cashierRows.filter((item) => !mixedIds.has(item.id)).forEach((item) => {
@@ -3613,7 +3614,21 @@
           : table === 'service_sales'
             ? currentAdminData.serviceSales.find((item) => String(item.id) === String(id))
             : currentAdminData.sales.find((item) => String(item.id) === String(id));
-        if (record) openCashierReceiptModal(record, currentAdminData, options.document || root.document);
+        if (record) {
+          if (table === 'sales') {
+            const secondary = target.dataset.secondaryTable === 'service_sales'
+              ? currentAdminData.serviceSales.find((item) => String(item.id) === String(target.dataset.secondaryId))
+              : null;
+            openCashierReceiptModal(secondary ? [record, secondary] : record, currentAdminData, options.document || root.document);
+          } else if (table === 'service_sales') {
+            const linkedProduct = currentAdminData.sales.find((item) =>
+              String(item.code) === String(record.code)
+              && String(item.date || '').slice(0, 16) === String(record.date || '').slice(0, 16));
+            openCashierReceiptModal(linkedProduct ? [record, linkedProduct] : record, currentAdminData, options.document || root.document);
+          } else {
+            openCashierReceiptModal(record, currentAdminData, options.document || root.document);
+          }
+        }
       } else if (action === 'print-receipt') {
         printReceipt(id, currentAdminData);
       } else if (action === 'print-cashier-receipt') {
@@ -4150,7 +4165,7 @@
           if (record.customer && record.customer !== 'Non-member') existing.customer = record.customer;
           if (!existing.status && record.status) existing.status = record.status;
           if (record.sourceTypes === undefined || existing.sourceTypes.length > 1) {
-            existing.kind = 'Kasir campuran';
+            existing.kind = 'Penjualan campuran';
           }
         });
       rows = [...groupedTransactions.values()].map((record) => {
