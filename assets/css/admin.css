@@ -403,6 +403,11 @@ html[data-admin-theme="dark"] #create-member-modal .admin-field input[type="file
 .admin-table td small.admin-guest-email { color: #263244; }
 .admin-table td small.admin-guest-receipt-state { color: #166534; }
 .admin-table td small.admin-guest-receipt-state.is-failed { color: #8f1d2c; font-weight: 700; }
+.admin-transaction-items { display: grid; gap: 4px; min-width: 150px; }
+.admin-transaction-items span { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.admin-transaction-items b { min-width: 0; overflow-wrap: anywhere; }
+.admin-transaction-items small { flex: 0 0 auto; color: #697386; font-size: 11px; }
+.admin-transaction-empty { color: #697386; }
 .admin-empty { padding: 22px !important; color: #697386 !important; text-align: center !important; }
 .admin-notice { min-height: 0; margin-top: 12px !important; color: #166534 !important; font-weight: 700; }
 .admin-queue { min-height: 0; }

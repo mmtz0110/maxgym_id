@@ -24,6 +24,7 @@
       'products',
       'service_offerings',
       'sales',
+      'service_sales',
       'sale_items',
       'service_transactions',
       'expenses',

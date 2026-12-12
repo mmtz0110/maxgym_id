@@ -1036,6 +1036,50 @@
     return true;
   }
 
+  function openTransactionEditModal(table, id, secondaryTable, secondaryId, data = currentAdminData, doc = root.document) {
+    const modal = doc?.querySelector?.('#transaction-edit-modal');
+    const form = modal?.querySelector?.('#transaction-edit-form');
+    if (!modal || !form) return false;
+
+    let record = null;
+    if (table === 'service_transactions') {
+      record = (data.serviceTransactions || []).find((item) => String(item.id_transaksi) === String(id));
+    } else if (table === 'service_sales') {
+      record = (data.serviceSales || []).find((item) => String(item.id) === String(id));
+    } else {
+      record = (data.sales || []).find((item) => String(item.id) === String(id));
+    }
+    if (!record) return false;
+
+    const memberSelect = form.elements?.namedItem?.('memberId');
+    if (memberSelect) {
+      memberSelect.innerHTML = `<option value="">Pembeli umum</option>${(data.users || []).map((user) => `<option value="${escapeHTML(user.id_user)}">${escapeHTML(user.nama_lengkap)}</option>`).join('')}`;
+    }
+    form.elements.namedItem('table').value = table;
+    form.elements.namedItem('id').value = id;
+    form.elements.namedItem('secondaryTable').value = secondaryTable || '';
+    form.elements.namedItem('secondaryId').value = secondaryId || '';
+    form.elements.namedItem('code').value = record.code || record.kode_transaksi || '';
+    if (memberSelect) memberSelect.value = record.memberId || record.id_user || '';
+    form.elements.namedItem('method').value = record.method || record.metode_bayar || 'tunai';
+    form.elements.namedItem('status').value = record.status || 'Selesai';
+    form.elements.namedItem('total').value = Number(record.total ?? record.total_bayar ?? 0);
+
+    const summary = modal.querySelector('[data-transaction-edit-summary]');
+    if (summary) {
+      const items = record.items || [];
+      summary.textContent = items.length
+        ? items.map((item) => `${item.name} × ${item.quantity}`).join(', ')
+        : 'Rincian transaksi: layanan atau pembelian tunggal.';
+    }
+
+    const message = modal.querySelector('[data-transaction-edit-message]');
+    if (message) message.textContent = '';
+    const Modal = root.bootstrap?.Modal;
+    if (Modal?.getOrCreateInstance) Modal.getOrCreateInstance(modal).show?.();
+    return true;
+  }
+
   const RECORD_MODULES = {
     employees: {
       key: ADMIN_STORAGE_KEYS.employees, title: 'Data Pegawai', description: 'Kelola profil pegawai dan status kerja.',
@@ -1738,75 +1782,99 @@
     const serviceSaleRows = data.serviceSales || [];
     const cashierRows = data.sales || [];
     const users = data.users || [];
+    const normalizeCode = (code, id, date) => {
+      const raw = String(code || id || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const dateCode = String(date || '').slice(0, 10).replace(/-/g, '') || '00000000';
+      const suffix = raw.match(/[A-Z0-9]{6,}$/)?.[0].slice(-8) || raw.slice(-8) || '00000000';
+      return `TRX-${dateCode}-${suffix}`;
+    };
     const proofButton = (path) => path
       ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-payment-proof" data-path="${escapeHTML(path)}">Lihat bukti</button>`
       : '';
+    const detailMarkup = (items) => (items || []).length
+      ? `<div class="admin-transaction-items">${items.map((line) => `<span><b>${escapeHTML(line.name)}</b><small>× ${Number(line.quantity) || 0}${line.subtotal != null ? ` · ${formatMoney(line.subtotal)}` : ''}</small></span>`).join('')}</div>`
+      : '<span class="admin-transaction-empty">-</span>';
+    const detailSearch = (items) => (items || []).map((line) => `${line.name} ${line.quantity}`).join(' ');
     let rowNumber = 0;
-    const rows = [
-      ...serviceRows.map((item) => {
-        const number = ++rowNumber;
-        const user = users.find((entry) => entry.id_user === item.id_user);
-        const title = item.jenis_transaksi === 'pt' ? 'Personal trainer' : item.jenis_transaksi === 'gym_baru' ? 'Gym baru' : item.biaya_daftar_ulang ? 'Daftar ulang' : 'Perpanjangan gym';
-        const actions = [
-          proofButton(item.receiptPath),
-          ...(item.status === 'menunggu' ? [
-            `<button class="admin-button" type="button" data-action="approve-transaction" data-id="${escapeHTML(item.id_transaksi)}">Setujui</button>`,
-            `<button class="admin-button admin-button--danger" type="button" data-action="reject-transaction" data-id="${escapeHTML(item.id_transaksi)}">Tolak</button>`,
-          ] : []),
-          ...(item.status === 'disetujui' ? [
-            `<button class="admin-button admin-button--quiet" type="button" data-action="print-receipt" data-id="${escapeHTML(item.id_transaksi)}">Cetak struk</button>`,
-          ] : []),
-          `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_transactions" data-id="${escapeHTML(item.id_transaksi)}">Hapus</button>`,
-        ].join('');
-        const details = item.jenis_transaksi === 'pt'
-          ? `${escapeHTML(item.jenis_paket_pt || 'PT')} · ${Number(item.durasi_bulan) || 0} bulan`
-          : `${Number(item.durasi_bulan) || 0} bulan`;
-        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.tgl_transaksi))}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.kode_transaksi)}</td><td data-label="Jenis">${title}</td><td data-label="Pembeli">${escapeHTML(user?.nama_lengkap || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.tgl_transaksi)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total_bayar)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
-      }),
-      ...serviceSaleRows.map((item) => {
-        const number = ++rowNumber;
-        const details = (item.items || []).map((line) => `${escapeHTML(line.name)} × ${Number(line.quantity) || 0}`).join(', ');
-        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.date))}" data-search="${escapeHTML(`${item.code} ${item.customer || 'Member'} ${item.status} ${details}`.toLowerCase())}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">Penjualan layanan · ${escapeHTML(cashierPaymentLabel(item.method))}</td><td data-label="Pembeli">${escapeHTML(item.customer || 'Member')}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${escapeHTML(item.status)}</td><td data-label="Aksi" class="admin-row-actions"><button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Hapus</button></td></tr>`;
-      }),
-      ...cashierRows.map((item) => {
-        const number = ++rowNumber;
-        const isMemberOrder = !item.cashierId && item.status !== 'Selesai';
-        const isGuestOrder = item.guestOrder === true;
-        const paymentMethod = cashierPaymentLabel(item.method);
-        const details = item.items.map((line) => `${escapeHTML(line.name)} × ${Number(line.quantity) || 0}`).join(', ');
-        const actions = [
-          proofButton(item.receiptPath),
-          ...(item.status === 'menunggu' && isMemberOrder ? [
-            `<button class="admin-button" type="button" data-action="approve-product-order" data-id="${escapeHTML(item.id)}">Setujui</button>`,
-            `<button class="admin-button admin-button--danger" type="button" data-action="reject-product-order" data-id="${escapeHTML(item.id)}">Tolak</button>`,
-          ] : []),
-          ...(item.status === 'ditolak' && item.receiptPath ? [
-            `<button class="admin-button admin-button--danger" type="button" data-action="retry-delete-product-proof" data-id="${escapeHTML(item.id)}" data-path="${escapeHTML(item.receiptPath)}">Coba hapus bukti lagi</button>`,
-          ] : []),
-          ...(item.status === 'Selesai' ? [
-            `<button class="admin-button admin-button--quiet" type="button" data-action="print-receipt" data-id="${escapeHTML(item.id)}">Cetak struk</button>`,
-          ] : []),
-          ...(isGuestOrder && item.status === 'Selesai' && item.receiptEmailStatus === 'failed' ? [
-            `<button class="admin-button admin-button--quiet" type="button" data-action="retry-product-receipt" data-id="${escapeHTML(item.id)}">Kirim ulang struk</button>`,
-          ] : []),
-          `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="sales" data-id="${escapeHTML(item.id)}">Hapus</button>`,
-        ].join('');
-        const kind = isGuestOrder
-          ? `Pesanan produk tamu · ${escapeHTML(paymentMethod)}`
-          : isMemberOrder ? `Pesanan produk member · ${escapeHTML(paymentMethod)}`
-            : `Penjualan produk · ${escapeHTML(paymentMethod)}`;
-        const customer = isGuestOrder
-          ? `${escapeHTML(item.guestName)}<small class="admin-guest-email">${escapeHTML(item.guestEmail)}</small>`
-          : escapeHTML(item.customer || 'Pembeli umum');
-        const receiptStatus = isGuestOrder
-          ? item.receiptEmailStatus === 'sent' ? 'Email terkirim'
-            : item.receiptEmailStatus === 'failed' ? 'Pengiriman struk gagal'
-              : item.status === 'Selesai' ? 'Struk email belum dikirim' : 'Struk dikirim setelah persetujuan'
-          : '';
-        const status = `${escapeHTML(item.status)}${receiptStatus ? `<small class="admin-guest-receipt-state${item.receiptEmailStatus === 'failed' ? ' is-failed' : ''}">${receiptStatus}</small>` : ''}`;
-        return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(item.date))}" data-search="${escapeHTML(`${item.code} ${item.guestName || item.customer || 'Pembeli umum'} ${item.status} ${details} ${paymentMethod}`.toLowerCase())}"><td data-label="No.">${number}</td><td data-label="Kode">${escapeHTML(item.code)}</td><td data-label="Jenis">${kind}</td><td data-label="Pembeli">${customer}</td><td data-label="Tanggal">${escapeHTML(item.date)}</td><td data-label="Rincian">${details}</td><td data-label="Total">${formatMoney(item.total)}</td><td data-label="Status">${status}</td><td data-label="Aksi" class="admin-row-actions">${actions}</td></tr>`;
-      }),
-    ].join('');
+
+    const mixedIds = new Set();
+    const mixedRows = [];
+    serviceSaleRows.forEach((serviceSale) => {
+      const productSale = cashierRows.find((sale) => !mixedIds.has(sale.id)
+        && String(serviceSale.memberId || sale.id_user || sale.memberId || '')
+        && String(sale.id_user || sale.memberId || '') === String(serviceSale.memberId || '')
+        && String(sale.date || '').slice(0, 16) === String(serviceSale.date || '').slice(0, 16)
+        && String(sale.method || '') === String(serviceSale.method || '')
+        && String(sale.status || '') === String(serviceSale.status || '')
+        && sale.cashierId);
+      if (!productSale) return;
+      mixedIds.add(productSale.id);
+      mixedRows.push({ serviceSale, productSale });
+    });
+
+    const records = [];
+    serviceRows.forEach((item) => {
+      const user = users.find((entry) => entry.id_user === item.id_user);
+      const title = item.jenis_transaksi === 'pt' ? 'Personal trainer' : item.jenis_transaksi === 'gym_baru' ? 'Gym baru' : item.biaya_daftar_ulang ? 'Daftar ulang' : 'Perpanjangan gym';
+      const details = [{ name: title, quantity: 1, subtotal: item.total_bayar }];
+      const actions = [
+        proofButton(item.receiptPath),
+        ...(item.status === 'menunggu' ? [`<button class="admin-button" type="button" data-action="approve-transaction" data-id="${escapeHTML(item.id_transaksi)}">Setujui</button>`, `<button class="admin-button admin-button--danger" type="button" data-action="reject-transaction" data-id="${escapeHTML(item.id_transaksi)}">Tolak</button>`] : []),
+        `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="service_transactions" data-id="${escapeHTML(item.id_transaksi)}">Edit</button>`,
+        ['disetujui', 'Selesai'].includes(item.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(item.id_transaksi)}" data-table="service_transactions">Lihat struk</button>` : '',
+        `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_transactions" data-id="${escapeHTML(item.id_transaksi)}">Hapus</button>`,
+      ].filter(Boolean).join('');
+      records.push({ date: item.tgl_transaksi, code: normalizeCode(item.kode_transaksi, item.id_transaksi, item.tgl_transaksi), kind: title, customer: user?.nama_lengkap || 'Member', details, total: item.total_bayar, status: item.status, actions });
+    });
+
+    serviceSaleRows.filter((item) => !mixedRows.some((row) => row.serviceSale.id === item.id)).forEach((item) => {
+      const details = item.items || [];
+      const actions = [
+        `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Edit</button>`,
+        ['disetujui', 'Selesai'].includes(item.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(item.id)}" data-table="service_sales">Lihat struk</button>` : '',
+        `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="service_sales" data-id="${escapeHTML(item.id)}">Hapus</button>`,
+      ].filter(Boolean).join('');
+      records.push({ date: item.date, code: normalizeCode(item.code, item.id, item.date), kind: `Penjualan layanan · ${cashierPaymentLabel(item.method)}`, customer: item.customer || 'Member', details, total: item.total, status: item.status, actions });
+    });
+
+    mixedRows.forEach(({ serviceSale, productSale }) => {
+      const details = [...(serviceSale.items || []), ...(productSale.items || [])];
+      const customer = productSale.customer || serviceSale.customer || 'Pembeli umum';
+      const actions = [
+        `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="sales" data-id="${escapeHTML(productSale.id)}" data-secondary-table="service_sales" data-secondary-id="${escapeHTML(serviceSale.id)}">Edit</button>`,
+        ['disetujui', 'Selesai'].includes(productSale.status) ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(productSale.id)}" data-table="sales">Lihat struk</button>` : '',
+        `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="sales" data-id="${escapeHTML(productSale.id)}" data-secondary-table="service_sales" data-secondary-id="${escapeHTML(serviceSale.id)}">Hapus</button>`,
+      ].filter(Boolean).join('');
+      records.push({ date: productSale.date, code: normalizeCode(productSale.code || serviceSale.code, productSale.id, productSale.date), kind: `Kasir campuran · ${cashierPaymentLabel(productSale.method)}`, customer, details, total: Number(productSale.total || 0) + Number(serviceSale.total || 0), status: productSale.status, actions });
+    });
+
+    cashierRows.filter((item) => !mixedIds.has(item.id)).forEach((item) => {
+      const isMemberOrder = !item.cashierId && item.status !== 'Selesai';
+      const isGuestOrder = item.guestOrder === true;
+      const paymentMethod = cashierPaymentLabel(item.method);
+      const details = item.items || [];
+      const actions = [
+        proofButton(item.receiptPath),
+        ...(item.status === 'menunggu' && isMemberOrder ? [`<button class="admin-button" type="button" data-action="approve-product-order" data-id="${escapeHTML(item.id)}">Setujui</button>`, `<button class="admin-button admin-button--danger" type="button" data-action="reject-product-order" data-id="${escapeHTML(item.id)}">Tolak</button>`] : []),
+        ...(item.status === 'ditolak' && item.receiptPath ? [`<button class="admin-button admin-button--danger" type="button" data-action="retry-delete-product-proof" data-id="${escapeHTML(item.id)}" data-path="${escapeHTML(item.receiptPath)}">Coba hapus bukti lagi</button>`] : []),
+        `<button class="admin-button admin-button--quiet" type="button" data-action="edit-transaction" data-table="sales" data-id="${escapeHTML(item.id)}">Edit</button>`,
+        item.status === 'Selesai' ? `<button class="admin-button admin-button--quiet" type="button" data-action="view-receipt" data-id="${escapeHTML(item.id)}" data-table="sales">Lihat struk</button>` : '',
+        ...(isGuestOrder && item.status === 'Selesai' && item.receiptEmailStatus === 'failed' ? [`<button class="admin-button admin-button--quiet" type="button" data-action="retry-product-receipt" data-id="${escapeHTML(item.id)}">Kirim ulang struk</button>`] : []),
+        `<button class="admin-button admin-button--danger" type="button" data-action="delete-transaction" data-table="sales" data-id="${escapeHTML(item.id)}">Hapus</button>`,
+      ].filter(Boolean).join('');
+      let customer = isGuestOrder ? item.guestName : item.customer || 'Pembeli umum';
+      if (isGuestOrder && item.guestEmail) customer += `<small class="admin-guest-email">${escapeHTML(item.guestEmail)}</small>`;
+      const kind = isGuestOrder ? `Pesanan produk tamu · ${paymentMethod}` : isMemberOrder ? `Pesanan produk member · ${paymentMethod}` : `Penjualan produk · ${paymentMethod}`;
+      const receiptStatus = isGuestOrder ? item.receiptEmailStatus === 'sent' ? 'Email terkirim' : item.receiptEmailStatus === 'failed' ? 'Pengiriman struk gagal' : item.status === 'Selesai' ? 'Struk email belum dikirim' : 'Struk dikirim setelah persetujuan' : '';
+      const status = `${escapeHTML(item.status)}${receiptStatus ? `<small class="admin-guest-receipt-state${item.receiptEmailStatus === 'failed' ? ' is-failed' : ''}">${receiptStatus}</small>` : ''}`;
+      records.push({ date: item.date, code: normalizeCode(item.code, item.id, item.date), kind, customer, details, total: item.total, status, actions });
+    });
+
+    const rows = records.map((record) => {
+      const number = ++rowNumber;
+      const search = `${record.code} ${record.customer} ${record.status} ${detailSearch(record.details)} ${record.kind}`;
+      return `<tr data-transaction-row data-transaction-date="${escapeHTML(reportBusinessDate(record.date))}" data-search="${escapeHTML(search.toLowerCase())}"><td data-label="No.">${number}</td><td data-label="Kode"><b>${escapeHTML(record.code)}</b></td><td data-label="Jenis">${record.kind}</td><td data-label="Pembeli">${record.customer}</td><td data-label="Tanggal">${escapeHTML(record.date)}</td><td data-label="Rincian">${detailMarkup(record.details)}</td><td data-label="Total">${formatMoney(record.total)}</td><td data-label="Status">${record.status}</td><td data-label="Aksi" class="admin-row-actions">${record.actions}</td></tr>`;
+    }).join('');
     const pending = serviceRows.filter((item) => item.status === 'menunggu').length
       + cashierRows.filter((item) => !item.cashierId && item.status === 'menunggu').length;
     return `<article class="admin-surface"><div class="admin-section-heading"><div><h2>Data Transaksi</h2><p>Periksa pembayaran layanan dan pesanan produk sebelum disetujui.</p></div><span class="admin-count">${pending} menunggu validasi</span></div><div class="admin-filter-row admin-filter-row--period-search">${adminDateFilterMarkup()}<label class="admin-field admin-filter-search"><span>Cari transaksi</span><input class="form-control" type="search" data-table-search placeholder="Kode, pembeli, atau status"></label></div><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>No.</th><th>Kode</th><th>Jenis</th><th>Pembeli</th><th>Tanggal</th><th>Rincian</th><th>Total</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${rows || '<tr><td class="admin-empty" colspan="9">Belum ada transaksi. Pembayaran member atau penjualan kasir akan muncul di sini.</td></tr>'}</tbody></table></div><p class="admin-notice" data-admin-notice role="status" aria-live="polite"></p></article>`;
@@ -3233,6 +3301,9 @@
       } else if (action === 'delete-transaction') {
         try {
           unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.table, id));
+          if (target.dataset.secondaryTable && target.dataset.secondaryId) {
+            unwrapAdminResult(await adminDataAccess().deleteAdminTransaction(target.dataset.secondaryTable, target.dataset.secondaryId));
+          }
           await renderActive('transactions');
         } catch (error) {
           setNotice(currentContainer, error.message || 'Transaksi tidak dapat dihapus.');
@@ -3486,6 +3557,16 @@
         const payload = currentContainer.dataset.qrPayload;
         if (payload && root.navigator?.clipboard?.writeText) root.navigator.clipboard.writeText(payload);
         setNotice(currentContainer, payload ? 'Payload QR disalin.' : 'Buat payload terlebih dahulu.');
+      } else if (action === 'edit-transaction') {
+        openTransactionEditModal(target.dataset.table, id, target.dataset.secondaryTable, target.dataset.secondaryId, currentAdminData, options.document || root.document);
+      } else if (action === 'view-receipt') {
+        const table = target.dataset.table;
+        const record = table === 'service_transactions'
+          ? currentAdminData.serviceTransactions.find((item) => String(item.id_transaksi) === String(id))
+          : table === 'service_sales'
+            ? currentAdminData.serviceSales.find((item) => String(item.id) === String(id))
+            : currentAdminData.sales.find((item) => String(item.id) === String(id));
+        if (record) openCashierReceiptModal(record, currentAdminData, options.document || root.document);
       } else if (action === 'print-receipt') {
         printReceipt(id, currentAdminData);
       } else if (action === 'print-cashier-receipt') {
@@ -3890,6 +3971,12 @@
     const serviceTransactions = data.serviceTransactions || [];
     const serviceSales = data.serviceSales || [];
     const sales = data.sales || [];
+    const normalizeReportCode = (code, id, date) => {
+      const raw = String(code || id || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const dateCode = String(date || '').slice(0, 10).replace(/-/g, '') || '00000000';
+      const suffix = raw.match(/[A-Z0-9]{6,}$/)?.[0].slice(-8) || raw.slice(-8) || '00000000';
+      return `TRX-${dateCode}-${suffix}`;
+    };
     const linkedServiceTransactionIds = new Set(serviceSales.flatMap((sale) => sale.items || [])
       .map((item) => item.serviceTransactionId).filter(Boolean));
     const standaloneServiceTransactions = serviceTransactions.filter((record) =>
@@ -3897,7 +3984,7 @@
     const transactions = [
       ...standaloneServiceTransactions.map((record) => ({
         sourceType: 'service-transaction',
-        code: record.kode_transaksi || record.id_transaksi || record.id,
+        code: normalizeReportCode(record.kode_transaksi || record.id_transaksi || record.id, record.id_transaksi || record.id, record.tgl_transaksi || record.created_at),
         kind: record.jenis_transaksi === 'pt' ? 'Personal trainer' : record.jenis_transaksi === 'gym_baru' ? 'Gym baru' : 'Layanan gym',
         customer: users.find((user) => user.id_user === record.id_user)?.nama_lengkap || 'Member',
         date: record.tgl_transaksi || record.created_at,
@@ -3911,7 +3998,7 @@
       })),
       ...serviceSales.map((record) => ({
         sourceType: 'service-sale',
-        code: record.code || record.id,
+        code: normalizeReportCode(record.code, record.id, record.date),
         kind: `Penjualan layanan · ${cashierPaymentLabel(record.method)}`,
         customer: record.customer || users.find((user) => user.id_user === record.memberId)?.nama_lengkap || 'Member',
         date: record.date,
@@ -3924,7 +4011,7 @@
       })),
       ...sales.map((record) => ({
         sourceType: 'sale',
-        code: record.code || record.id,
+        code: normalizeReportCode(record.code, record.id, record.date),
         kind: `Penjualan produk · ${cashierPaymentLabel(record.method)}`,
         customer: record.customer || users.find((user) => user.id_user === (record.id_user || record.member_id))?.nama_lengkap || 'Pembeli umum',
         date: record.date,
@@ -4440,9 +4527,44 @@
       });
     }
     main.addEventListener('submit', async (event) => {
-      const form = event.target.closest?.('[data-qr-edit-form], [data-pencairan-form]');
+      const form = event.target.closest?.('[data-qr-edit-form], [data-pencairan-form], #transaction-edit-form');
       if (!form) return;
-      if (!form.matches?.('[data-qr-edit-form], [data-pencairan-form]')) return;
+      if (!form.matches?.('[data-qr-edit-form], [data-pencairan-form], #transaction-edit-form')) return;
+      if (form.matches('#transaction-edit-form')) {
+        event.preventDefault();
+        const values = valuesFromForm(form);
+        const table = String(values.table || '');
+        const id = String(values.id || '');
+        if (!id || !['sales', 'service_sales', 'service_transactions'].includes(table)) return;
+        const memberId = String(values.memberId || '').trim() || null;
+        const total = Number(values.total);
+        if (!String(values.code || '').trim() || !Number.isFinite(total) || total < 0) {
+          const message = form.querySelector('[data-transaction-edit-message]');
+          if (message) message.textContent = 'Kode dan total transaksi harus valid.';
+          return;
+        }
+        const updateValues = table === 'service_transactions'
+          ? { code: String(values.code).trim(), member_id: memberId, payment_method: values.method, status: values.status, total_amount: total }
+          : { code: String(values.code).trim(), member_id: memberId, payment_method: values.method, status: values.status, total_amount: total };
+        try {
+          unwrapAdminResult(await adminDataAccess().updateAdminRecord(table, id, updateValues));
+          if (values.secondaryTable && values.secondaryId) {
+            unwrapAdminResult(await adminDataAccess().updateAdminRecord(values.secondaryTable, values.secondaryId, {
+              code: String(values.code).trim(),
+              member_id: memberId,
+              payment_method: values.method,
+              status: values.status,
+            }));
+          }
+          const modal = form.closest('#transaction-edit-modal');
+          root.bootstrap?.Modal?.getInstance(modal)?.hide?.();
+          await renderActive('transactions');
+        } catch (error) {
+          const message = form.querySelector('[data-transaction-edit-message]');
+          if (message) message.textContent = error.message || 'Transaksi gagal diperbarui.';
+        }
+        return;
+      }
       const formModule = form.matches('[data-qr-edit-form]') ? 'qr'
         : 'reports';
       if (!canAccessAdminModule(normalizeAdminRole(session?.role), formModule)) return;
