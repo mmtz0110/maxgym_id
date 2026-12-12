@@ -77,6 +77,15 @@
     return currentSession;
   }
 
+  function getStartupRedirect(page, session) {
+    if (!session) return page === 'produk' ? null : 'index.html';
+    return session.role === 'member' ? null : 'admin/dashboard.html';
+  }
+
+  function setMemberNavigationVisibility(element, session) {
+    if (element) element.hidden = session?.role !== 'member';
+  }
+
   function guardRoute(page) {
     if (!page || page === 'login' || page === 'admin-login' || page === 'admin-dashboard') return null;
     const session = getSession();
@@ -503,6 +512,75 @@
     }).format(value || 0);
   }
 
+  function canShowMemberReceipt(transaction) {
+    if (!transaction || !['disetujui', 'Selesai'].includes(transaction.status)) return false;
+    const method = String(
+      transaction.metode_bayar || transaction.paymentMethod || transaction.payment_method || '',
+    ).trim().toLowerCase();
+    return Boolean(method && method !== 'tunai' && method !== 'cash');
+  }
+
+  function buildReceiptMarkup(transaction, details = {}, mode = 'digital') {
+    if (!transaction || typeof transaction !== 'object') return null;
+    const printMode = mode === 'print';
+    const date = transaction.date || transaction.tgl_transaksi || transaction.created_at || '-';
+    const rawCode = transaction.code || transaction.kode_transaksi || transaction.id_transaksi || transaction.id || '-';
+    const code = String(rawCode).startsWith('TRX-')
+      ? String(rawCode)
+      : (() => {
+          const dateCode = String(date).slice(0, 10).replace(/-/g, '') || '00000000';
+          const parts = String(rawCode).split('-').filter(Boolean);
+          const suffix = (parts.length > 1 ? parts[parts.length - 1] : String(rawCode))
+            .replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(-8) || '00000000';
+          return `TRX-${dateCode}-${suffix}`;
+        })();
+    const total = Number(transaction.total ?? transaction.total_bayar ?? 0);
+    const rawPaymentMethod = transaction.method
+      || transaction.paymentMethod
+      || transaction.payment_method
+      || transaction.metode_bayar
+      || 'Tidak dicatat';
+    const paymentMethod = ({
+      tunai: 'Tunai',
+      cash: 'Tunai',
+      transfer: 'Transfer',
+      kartu: 'Kartu',
+      debit: 'Kartu debit',
+    })[String(rawPaymentMethod).trim().toLowerCase()] || rawPaymentMethod;
+    const member = details.member
+      || transaction.member
+      || transaction.customer
+      || transaction.nama_member
+      || 'Pembeli umum';
+    const items = Array.isArray(transaction.items) ? transaction.items : [];
+    const lines = items.map((item) => {
+      const quantity = Number(item.quantity ?? item.qty ?? 1);
+      const price = Number(item.price ?? item.unitPrice ?? 0);
+      const subtotal = Number(item.subtotal ?? price * quantity);
+      const amount = printMode ? formatRupiah(subtotal).replace(/\s/g, '') : formatRupiah(subtotal);
+      return `<tr><td>${escapeHTML(item.name || item.description || 'Item')}</td><td>${quantity}</td><td>${amount}</td></tr>`;
+    });
+    if (!lines.length) {
+      const type = transaction.jenis_transaksi || transaction.kind;
+      const label = ({
+        gym_baru: 'Pendaftaran gym',
+        gym_extend: 'Perpanjangan gym',
+        pt: 'Personal Trainer',
+      })[type] || type || 'Layanan gym';
+      const amount = printMode ? formatRupiah(total).replace(/\s/g, '') : formatRupiah(total);
+      lines.push(`<tr><td>${escapeHTML(label)}</td><td>1</td><td>${amount}</td></tr>`);
+    }
+
+    const gymName = String(details.gymName || '3DGYM Performance').replace(/\bmax\s?gym\b/gi, '3DGYM');
+    return `<section class="${printMode ? 'admin-print-receipt' : 'member-receipt member-receipt--digital'}" aria-label="Struk pembayaran">
+      <header><h1>${escapeHTML(gymName)}</h1><p>Bukti pembayaran</p></header>
+      <dl><div><dt>Kode transaksi</dt><dd>${escapeHTML(code)}</dd></div><div><dt>Tanggal</dt><dd>${escapeHTML(date)}</dd></div><div><dt>Pembeli</dt><dd>${escapeHTML(member)}</dd></div></dl>
+      <table><thead><tr><th>Item / tarif</th><th>Jumlah</th><th>Subtotal</th></tr></thead><tbody>${lines.join('')}</tbody></table>
+      <p class="receipt-payment">Metode pembayaran: ${escapeHTML(paymentMethod)}</p>
+      <p class="receipt-total"><span>Total</span><strong>${printMode ? formatRupiah(total).replace(/\s/g, '') : formatRupiah(total)}</strong></p>
+    </section>`;
+  }
+
   function formatDate(value) {
     return new Intl.DateTimeFormat('id-ID', {
       day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
@@ -519,12 +597,21 @@
     const day = String(now.getDate()).padStart(2, '0');
     return `${now.getFullYear()}-${month}-${day}`;
   }
+  function displayGymName(name) {
+    return String(name || '3DGYM Performance').replace(/\bmax\s?gym\b/gi, '3DGYM');
+  }
+
   function getGymSettings(storage = root.localStorage) {
-    const defaults = { gymName: 'MaxGym Performance', address: 'Jl. Merdeka No. 18, Bandung', phone: '022-7000-0000', email: '', openingHours: '06:00–22:00' };
+    const defaults = { gymName: '3DGYM Performance', address: 'Jl. Merdeka No. 18, Bandung', phone: '022-7000-0000', email: '', openingHours: '06:00–22:00' };
     let settings = {};
     try { settings = JSON.parse(storage?.getItem('admin_settings') || '{}'); } catch { settings = {}; }
     if (!settings || typeof settings !== 'object') settings = {};
-    return Object.fromEntries(Object.keys(defaults).map((key) => [key, String(settings[key] ?? defaults[key])]));
+    return Object.fromEntries(Object.keys(defaults).map((key) => [
+      key,
+      key === 'gymName'
+        ? displayGymName(settings[key] ?? defaults[key])
+        : String(settings[key] ?? defaults[key]),
+    ]));
   }
 
   function renderGymFooters(options = {}) {
@@ -537,7 +624,7 @@
       if (!Object.prototype.hasOwnProperty.call(footer.dataset, 'gymFooterOriginal')) {
         footer.dataset.gymFooterOriginal = footer.innerHTML || '';
       }
-      const details = [settings?.gymName, settings?.address, settings?.phone, settings?.email, settings?.openingHours]
+      const details = [settings?.gymName && displayGymName(settings.gymName), settings?.address, settings?.phone, settings?.email, settings?.openingHours]
         .filter(Boolean).map(escapeHTML).join(' · ');
       footer.innerHTML = details
         ? `${footer.dataset.gymFooterOriginal}<br><span class="gym-footer-details">${details}</span>`
@@ -550,15 +637,16 @@
   function renderAppHeader() {
     const header = root.document.querySelector('[data-app-header]');
     const session = getSession();
-    const initials = (session?.nama_lengkap || 'MG').split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+    const initials = (session?.nama_lengkap || '3D').split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
+    const isMember = session?.role === 'member';
     header.innerHTML = `
-      <a class="brand-lockup text-decoration-none" href="dashboard.html" aria-label="MaxGym Mobile, beranda">
-        <span class="brand-mark" aria-hidden="true">MG</span>
-        <span class="brand-name"><strong>MAXGYM</strong><small>PERFORMANCE</small></span>
+      <a class="brand-lockup text-decoration-none" href="${isMember ? 'dashboard.html' : 'produk.html#main-content'}" aria-label="3DGYM, ${isMember ? 'beranda' : 'produk'}">
+        <span class="brand-mark" aria-hidden="true">3D</span>
+        <span class="brand-name"><strong>3DGYM</strong><small>PERFORMANCE</small></span>
       </a>
-      <a class="header-action text-decoration-none" href="profil.html" aria-label="Buka profil ${escapeHTML(session?.nama_lengkap || 'member')}">
+      ${isMember ? `<a class="header-action text-decoration-none" href="profil.html" aria-label="Buka profil ${escapeHTML(session.nama_lengkap || 'member')}">
         <span class="header-initial" aria-hidden="true">${escapeHTML(initials)}</span>
-      </a>`;
+      </a>` : ''}`;
     if (!header.dataset.scrollBehaviorAttached) {
       header.dataset.scrollBehaviorAttached = 'true';
       let previousY = root.scrollY;
@@ -610,7 +698,7 @@
 
     const membershipView = root.document.querySelector('#membership-view');
     if (!member) {
-      membershipView.innerHTML = `<div class="empty-state"><i class="bi bi-calendar-plus" aria-hidden="true"></i><strong>Belum ada keanggotaan gym</strong><span>Pilih durasi untuk memulai membership MaxGym.</span><a class="btn btn-primary btn-block mt-3" href="layanan.html?jenis=gym&mode=new">Daftar gym</a></div>`;
+      membershipView.innerHTML = `<div class="empty-state"><i class="bi bi-calendar-plus" aria-hidden="true"></i><strong>Belum ada keanggotaan gym</strong><span>Pilih durasi untuk memulai membership 3DGYM.</span><a class="btn btn-primary btn-block mt-3" href="layanan.html?jenis=gym&mode=new">Daftar gym</a></div>`;
     } else {
       const active = isMembershipActive(member, today);
       const remaining = Math.max(0, daysBetween(today, member.tgl_expired) + 1);
@@ -619,7 +707,7 @@
       membershipView.innerHTML = `
         <article class="membership-card">
           <div class="membership-card-top">
-            <div><span class="small-label">KEANGGOTAAN GYM</span><h2>${active ? 'MaxGym Regular' : 'Masa aktif berakhir'}</h2></div>
+            <div><span class="small-label">KEANGGOTAAN GYM</span><h2>${active ? '3DGYM Regular' : 'Masa aktif berakhir'}</h2></div>
             <span class="status-tag ${active ? 'status-tag--active' : 'status-tag--expired'}">${active ? 'Aktif' : 'Expired'}</span>
           </div>
           <div class="membership-days">${active ? remaining : 0} <small>hari tersisa</small></div>
@@ -637,8 +725,8 @@
     const promos = data.promotions.filter((promo) => promo.status_aktif && promo.tgl_mulai <= today && promo.tgl_selesai >= today);
     const promo = promos[0];
     root.document.querySelector('#promo-view').innerHTML = promo
-      ? `<div class="promo-copy"><span class="small-label">INFO MAXGYM</span><h3>${escapeHTML(promo.judul)}</h3><p>${escapeHTML(promo.deskripsi)}</p></div><span class="promo-symbol" aria-hidden="true">MG</span>`
-      : `<div class="promo-copy"><span class="small-label">INFO MEMBER</span><h3>Belum ada info aktif</h3><p>Informasi dari MaxGym akan tampil di sini.</p></div>`;
+      ? `<div class="promo-copy"><span class="small-label">INFO 3DGYM</span><h3>${escapeHTML(promo.judul)}</h3><p>${escapeHTML(promo.deskripsi)}</p></div><span class="promo-symbol" aria-hidden="true">3D</span>`
+      : `<div class="promo-copy"><span class="small-label">INFO MEMBER</span><h3>Belum ada info aktif</h3><p>Informasi dari 3DGYM akan tampil di sini.</p></div>`;
 
     const latest = data.transactions[0];
     const latestTitle = latest?.jenis_transaksi === 'pt'
@@ -647,6 +735,213 @@
     root.document.querySelector('#latest-transaction-view').innerHTML = latest
       ? `<div class="d-flex align-items-start justify-content-between gap-2"><div><strong class="d-block">${escapeHTML(latestTitle)}</strong><span class="transaction-code">${escapeHTML(latest.kode_transaksi)} · ${formatDate(latest.tgl_transaksi)}</span><div class="transaction-amount">${formatRupiah(latest.total_bayar)}</div></div><span class="status-tag status-tag--${latest.status === 'disetujui' ? 'approved' : latest.status === 'ditolak' ? 'rejected' : 'pending'}">${latest.status}</span></div>`
       : `<div class="empty-state"><strong>Belum ada transaksi</strong><span>Transaksi layananmu akan tercatat di sini.</span></div>`;
+  }
+
+  function updateProductCart(cart, productId, change, stock) {
+    const available = Math.max(0, Math.floor(Number(stock) || 0));
+    const current = Math.max(0, Math.floor(Number(cart.get(productId)) || 0));
+    if (!Number.isInteger(change)) return current;
+    const quantity = Math.min(available, Math.max(0, current + change));
+    if (quantity === 0) cart.delete(productId);
+    else cart.set(productId, quantity);
+    return quantity;
+  }
+
+  async function submitWithPaymentProof({ paymentMethod, proofFile, dataAccess, submit }) {
+    let receiptPath = null;
+    if (paymentMethod === 'transfer') {
+      if (!proofFile) throw new Error('Pilih bukti pembayaran sebelum mengirim transaksi.');
+      const upload = await dataAccess.uploadPaymentProof(proofFile);
+      if (upload.error) throw upload.error;
+      receiptPath = upload.data?.path;
+      if (!receiptPath) throw new Error('Path bukti pembayaran tidak diterima dari penyimpanan.');
+    }
+
+    try {
+      const result = await submit(receiptPath);
+      if (result.error) throw result.error;
+      return result;
+    } catch (transactionError) {
+      if (!receiptPath) throw transactionError;
+      let cleanup;
+      try {
+        cleanup = await dataAccess.removePaymentProof(receiptPath);
+      } catch (cleanupError) {
+        throw new Error(
+          `${transactionError.message}; penghapusan bukti gagal: ${cleanupError.message}`,
+          { cause: transactionError },
+        );
+      }
+      if (cleanup.error) {
+        throw new Error(
+          `${transactionError.message}; penghapusan bukti gagal: ${cleanup.error.message}`,
+          { cause: transactionError },
+        );
+      }
+      throw transactionError;
+    }
+  }
+
+  async function submitMemberProductOrder({ items, paymentMethod, proofFile, dataAccess }) {
+    const orderItems = Array.isArray(items)
+      ? items.map((item) => ({ productId: item.productId, quantity: item.quantity }))
+      : [];
+    if (orderItems.length === 0) throw new Error('Keranjang produk masih kosong.');
+    return submitWithPaymentProof({
+      paymentMethod,
+      proofFile,
+      dataAccess,
+      submit: (receiptPath) => dataAccess.createMemberProductOrder({
+        items: orderItems,
+        paymentMethod,
+        receiptPath,
+      }),
+    });
+  }
+
+  async function initProducts() {
+    renderAppHeader();
+    const catalog = root.document.querySelector('[data-product-catalog]');
+    const cartSummary = root.document.querySelector('[data-product-cart]');
+    const form = root.document.querySelector('#product-checkout-form');
+    const session = getSession();
+    const isGuest = !session;
+    const memberCheckout = root.document.querySelector('[data-member-checkout]');
+    const guestCheckout = root.document.querySelector('[data-guest-checkout]');
+    const proofInput = root.document.querySelector('#product-payment-proof');
+    const guestNameInput = root.document.querySelector('#guest-product-name');
+    const guestEmailInput = root.document.querySelector('#guest-product-email');
+    const message = root.document.querySelector('#product-message');
+    const cart = new Map();
+    let products = [];
+    memberCheckout.hidden = isGuest;
+    guestCheckout.hidden = !isGuest;
+    guestNameInput.disabled = !isGuest;
+    guestEmailInput.disabled = !isGuest;
+    form.querySelectorAll('input[name="guest-payment-method"]').forEach((input) => {
+      input.disabled = !isGuest;
+    });
+
+    function renderCatalog() {
+      if (!products.length) {
+        catalog.innerHTML = '<div class="empty-state"><strong>Produk belum tersedia</strong><span>Belum ada produk aktif untuk dipesan. Coba periksa lagi nanti.</span></div>';
+        return;
+      }
+      catalog.innerHTML = `<div class="member-product-grid">${products.map((product) => {
+        const quantity = cart.get(product.id) || 0;
+        const stock = Math.max(0, Math.floor(Number(product.stock) || 0));
+        return `<article class="member-product-card">
+          <div class="member-product-copy">
+            <p class="eyebrow mb-1">${escapeHTML(product.category || 'Produk')}</p>
+            <h2>${escapeHTML(product.name)}</h2>
+            <strong>${formatRupiah(product.unit_price)}</strong>
+            <small>${stock > 0 ? `${stock} tersedia` : 'Stok habis'}</small>
+          </div>
+          <div class="member-product-quantity" aria-label="Jumlah ${escapeHTML(product.name)}">
+            <button type="button" data-product-change="-1" data-product-id="${escapeHTML(product.id)}" aria-label="Kurangi ${escapeHTML(product.name)}" ${quantity === 0 ? 'disabled' : ''}>−</button>
+            <output aria-live="polite">${quantity}</output>
+            <button type="button" data-product-change="1" data-product-id="${escapeHTML(product.id)}" aria-label="Tambah ${escapeHTML(product.name)}" ${quantity >= stock ? 'disabled' : ''}>+</button>
+          </div>
+        </article>`;
+      }).join('')}</div>`;
+
+      catalog.querySelectorAll('[data-product-change]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const product = products.find((item) => item.id === button.dataset.productId);
+          if (!product) return;
+          updateProductCart(cart, product.id, Number(button.dataset.productChange), product.stock);
+          renderCatalog();
+          renderCart();
+        });
+      });
+    }
+
+    function renderCart() {
+      const selected = products
+        .filter((product) => cart.has(product.id))
+        .map((product) => ({ product, quantity: cart.get(product.id) }));
+      if (!selected.length) {
+        cartSummary.innerHTML = '<div class="empty-state"><strong>Keranjang kosong</strong><span>Pilih jumlah produk yang ingin dipesan.</span></div>';
+      } else {
+        const total = selected.reduce((sum, item) => sum + Number(item.product.unit_price) * item.quantity, 0);
+        cartSummary.innerHTML = `<ul class="member-cart-list">${selected.map(({ product, quantity }) => `
+          <li><span>${escapeHTML(product.name)} × ${quantity}</span><strong>${formatRupiah(Number(product.unit_price) * quantity)}</strong></li>
+        `).join('')}</ul><div class="member-cart-total"><span>Total pesanan</span><strong>${formatRupiah(total)}</strong></div>`;
+      }
+      form.querySelector('[data-product-checkout]').disabled = selected.length === 0;
+    }
+
+    function syncProofField() {
+      const memberPaymentMethod = form.querySelector('input[name="product-payment-method"]:checked').value;
+      const guestPaymentMethod = form.querySelector('input[name="guest-payment-method"]:checked').value;
+      const memberTransfer = !isGuest && memberPaymentMethod === 'transfer';
+      root.document.querySelector('[data-payment-qr]').hidden = !memberTransfer;
+      root.document.querySelector('[data-product-proof]').hidden = !memberTransfer;
+      proofInput.required = memberTransfer;
+      proofInput.disabled = isGuest || !memberTransfer;
+      root.document.querySelector('[data-guest-payment-qr]').hidden = !isGuest || guestPaymentMethod !== 'qris';
+    }
+
+    form.querySelectorAll('input[name="product-payment-method"], input[name="guest-payment-method"]').forEach((input) => {
+      input.addEventListener('change', syncProofField);
+    });
+    syncProofField();
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      const paymentMethod = new FormData(form).get(isGuest ? 'guest-payment-method' : 'product-payment-method');
+      const items = products
+        .filter((product) => cart.has(product.id))
+        .map((product) => ({ productId: product.id, quantity: cart.get(product.id) }));
+      const submit = root.document.querySelector('[data-product-checkout]');
+      submit.disabled = true;
+      const buttonText = submit.textContent;
+      submit.textContent = 'Mengirim pesanan…';
+      try {
+        let confirmation = 'Pesanan terkirim. Ambil produk di gym setelah kasir menyetujui pesanan.';
+        if (isGuest) {
+          const result = await root.MaxGymData.createGuestProductOrder({
+            guestName: guestNameInput.value.trim(),
+            guestEmail: guestEmailInput.value.trim(),
+            items,
+            paymentMethod,
+          });
+          if (result.error) throw result.error;
+          if (!result.data) throw new Error('Pesanan tidak mengembalikan kode pesanan. Hubungi kasir sebelum mencoba lagi.');
+          confirmation = `Pesanan ${result.data} tercatat untuk ${guestEmailInput.value.trim()}. Pembayaran ${paymentMethod === 'qris' ? 'QRIS' : 'tunai'} menunggu konfirmasi kasir.`;
+        } else {
+          await submitMemberProductOrder({
+            items,
+            paymentMethod,
+            proofFile: proofInput.files[0],
+            dataAccess: root.MaxGymData,
+          });
+        }
+        cart.clear();
+        form.reset();
+        syncProofField();
+        renderCatalog();
+        renderCart();
+        submit.textContent = buttonText;
+        showFormMessage(message, confirmation, 'success');
+      } catch (error) {
+        showFormMessage(message, error.message || 'Pesanan tidak dapat dikirim.', 'danger');
+        submit.disabled = false;
+        submit.textContent = buttonText;
+      }
+    });
+
+    catalog.innerHTML = '<div class="empty-state"><strong>Memuat katalog</strong><span>Produk aktif sedang dimuat.</span></div>';
+    try {
+      const result = await root.MaxGymData.getMemberProducts();
+      if (result.error) throw result.error;
+      products = result.data || [];
+      renderCatalog();
+      renderCart();
+    } catch (error) {
+      catalog.innerHTML = `<div class="alert alert-danger" role="alert">${escapeHTML(error.message || 'Katalog produk tidak dapat dimuat.')}</div>`;
+      root.document.querySelector('[data-product-checkout]').disabled = true;
+    }
   }
 
   async function initServices() {
@@ -835,6 +1130,7 @@
     function syncProofField() {
       const transfer = root.document.querySelector('input[name="metode_bayar"]:checked').value === 'transfer';
       root.document.querySelector('#proof-field').hidden = !transfer;
+      root.document.querySelector('#payment-qr-field').hidden = !transfer;
       proofInput.required = transfer;
     }
     root.document.querySelectorAll('input[name="metode_bayar"]').forEach((input) => input.addEventListener('change', syncProofField));
@@ -846,14 +1142,19 @@
       const method = new FormData(form).get('metode_bayar');
       const selection = checkoutKind === 'pt' ? recalculatePT() : null;
       try {
-        const transaction = await root.MaxGymData.createServiceTransaction({
-          kind: checkoutKind === 'pt' ? 'pt' : gymMode === 'new' ? 'gym_baru' : 'gym_extend',
-          ptPackage: selection?.option,
-          durationMonths: selection?.months ?? Number(gymMonths.value),
+        await submitWithPaymentProof({
           paymentMethod: method,
-          receiptName: method === 'transfer' ? proofInput.files[0]?.name : '',
+          proofFile: proofInput.files[0],
+          dataAccess: root.MaxGymData,
+          submit: (receiptPath) => root.MaxGymData.createServiceTransaction({
+            kind: checkoutKind === 'pt' ? 'pt' : gymMode === 'new' ? 'gym_baru' : 'gym_extend',
+            ptPackage: selection?.option,
+            durationMonths: selection?.months ?? Number(gymMonths.value),
+            paymentMethod: method,
+            receiptName: method === 'transfer' ? proofInput.files[0]?.name : '',
+            receiptPath,
+          }),
         });
-        if (transaction.error) throw transaction.error;
         checkoutModal.hide();
         form.reset();
         syncProofField();
@@ -876,7 +1177,7 @@
     const list = root.document.querySelector('#transaction-list');
     const modal = new root.bootstrap.Modal(root.document.querySelector('#transaction-modal'));
     const filterParam = new URLSearchParams(root.location.search).get('filter');
-    let activeFilter = ['gym', 'pt'].includes(filterParam) ? filterParam : 'all';
+    let activeFilter = ['gym', 'pt', 'produk'].includes(filterParam) ? filterParam : 'all';
     root.document.querySelectorAll('[data-history-filter]').forEach((button) => {
       button.setAttribute('aria-pressed', String(button.dataset.historyFilter === activeFilter));
     });
@@ -893,16 +1194,23 @@
 
     function renderTransactions() {
       const filteredTransactions = transactions
-        .filter((item) => activeFilter === 'all' || (activeFilter === 'pt' ? item.jenis_transaksi === 'pt' : item.jenis_transaksi !== 'pt'));
+        .filter((item) => activeFilter === 'all'
+          || (activeFilter === 'pt'
+            ? item.jenis_transaksi === 'pt'
+            : activeFilter === 'produk'
+              ? item.jenis_transaksi === 'produk'
+              : item.jenis_transaksi !== 'pt' && item.jenis_transaksi !== 'produk'));
       if (!filteredTransactions.length) {
-        list.innerHTML = `<div class="empty-state"><i class="bi bi-receipt" aria-hidden="true"></i><strong>Belum ada transaksi</strong><span>Transaksi layanan yang kamu kirim akan tampil di sini.</span><a class="btn btn-dark btn-sm mt-3" href="layanan.html">Pilih layanan</a></div>`;
+        list.innerHTML = `<div class="empty-state"><i class="bi bi-receipt" aria-hidden="true"></i><strong>Belum ada transaksi</strong><span>Pembayaran layanan dan pesanan produk yang kamu kirim akan tampil di sini.</span><a class="btn btn-dark btn-sm mt-3" href="layanan.html">Pilih layanan</a></div>`;
         return;
       }
       list.innerHTML = filteredTransactions.map((item) => {
-        const title = item.jenis_transaksi === 'pt'
+        const title = item.jenis_transaksi === 'produk'
+          ? `Produk: ${(item.items || []).map((line) => escapeHTML(line.name)).join(', ')}`
+          : item.jenis_transaksi === 'pt'
           ? item.jenis_paket_pt === 'bulanan' ? 'Personal Trainer bulanan' : `Paket Personal Trainer ${item.durasi_bulan} bulan`
           : item.jenis_transaksi === 'gym_baru' ? 'Pendaftaran gym' : item.biaya_daftar_ulang ? 'Daftar ulang gym' : 'Perpanjangan gym';
-        const status = item.status === 'disetujui' ? 'approved' : item.status === 'ditolak' ? 'rejected' : 'pending';
+        const status = ['disetujui', 'Selesai'].includes(item.status) ? 'approved' : item.status === 'ditolak' ? 'rejected' : 'pending';
         return `<article class="transaction-row">
           <div><h2 class="transaction-title">${escapeHTML(title)}</h2><span class="transaction-code">${escapeHTML(item.kode_transaksi)} · ${formatDate(item.tgl_transaksi)}</span><div class="transaction-amount">${formatRupiah(item.total_bayar)}</div></div>
           <div class="transaction-actions"><span class="status-tag status-tag--${status}">${escapeHTML(item.status)}</span><button class="icon-button" type="button" data-transaction-details="${escapeHTML(item.id_transaksi)}" aria-label="Lihat detail ${escapeHTML(item.kode_transaksi)}"><i class="bi bi-eye" aria-hidden="true"></i></button></div>
@@ -911,6 +1219,7 @@
       list.querySelectorAll('[data-transaction-details]').forEach((button) => {
         button.addEventListener('click', () => {
           const transaction = filteredTransactions.find((item) => item.id_transaksi === button.dataset.transactionDetails);
+          const isProduct = transaction.jenis_transaksi === 'produk';
           const rows = [
             ['Tarif layanan', transaction.biaya_layanan],
             ['Biaya admin', transaction.biaya_admin],
@@ -919,16 +1228,28 @@
             ['Diskon', -transaction.diskon],
             ['Bonus gym setelah validasi', transaction.bonus_gym_bulan ? `${transaction.bonus_gym_bulan} bulan` : '0 bulan'],
           ].filter(([, value]) => value && value !== '0 bulan');
+          const productRows = (transaction.items || []).map((item) => `
+            <div class="breakdown-row"><span>${escapeHTML(item.name)} × ${Number(item.quantity) || 0}</span><strong>${formatRupiah(item.subtotal)}</strong></div>
+          `).join('');
+          const serviceTitle = transaction.jenis_transaksi === 'pt'
+            ? 'Personal Trainer'
+            : transaction.jenis_transaksi === 'produk'
+              ? 'Produk'
+              : transaction.jenis_transaksi === 'gym_baru'
+                ? 'Gym baru'
+                : transaction.biaya_daftar_ulang ? 'Daftar ulang gym' : 'Perpanjangan gym';
+          const receipt = canShowMemberReceipt(transaction)
+            ? buildReceiptMarkup(transaction, { member: dashboard.profile.nama_lengkap }, 'digital')
+            : '';
           root.document.querySelector('#transaction-detail').innerHTML = `
-            <div class="d-flex justify-content-between align-items-start gap-2 mb-3"><div><span class="eyebrow">KODE TRANSAKSI</span><strong class="d-block">${escapeHTML(transaction.kode_transaksi)}</strong></div><span class="status-tag status-tag--${transaction.status === 'disetujui' ? 'approved' : transaction.status === 'ditolak' ? 'rejected' : 'pending'}">${escapeHTML(transaction.status)}</span></div>
-            <div class="breakdown-row"><span>Jenis layanan</span><strong>${transaction.jenis_transaksi === 'pt' ? 'Personal Trainer' : transaction.jenis_transaksi === 'gym_baru' ? 'Gym baru' : transaction.biaya_daftar_ulang ? 'Daftar ulang gym' : 'Perpanjangan gym'}</strong></div>
-            <div class="breakdown-row"><span>Durasi</span><strong>${transaction.durasi_bulan} bulan</strong></div>
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-3"><div><span class="eyebrow">KODE TRANSAKSI</span><strong class="d-block">${escapeHTML(transaction.kode_transaksi)}</strong></div><span class="status-tag status-tag--${['disetujui', 'Selesai'].includes(transaction.status) ? 'approved' : transaction.status === 'ditolak' ? 'rejected' : 'pending'}">${escapeHTML(transaction.status)}</span></div>
+            <div class="breakdown-row"><span>Jenis transaksi</span><strong>${serviceTitle}</strong></div>
+            ${isProduct ? productRows : `<div class="breakdown-row"><span>Durasi</span><strong>${Number(transaction.durasi_bulan) || 0} bulan</strong></div>`}
             <div class="breakdown-row"><span>Tanggal</span><strong>${formatDate(transaction.tgl_transaksi)}</strong></div>
             ${rows.map(([label, value]) => `<div class="breakdown-row"><span>${label}</span><strong>${typeof value === 'number' ? formatRupiah(value) : escapeHTML(value)}</strong></div>`).join('')}
             <div class="breakdown-row breakdown-row--total"><span>Total bayar</span><strong>${formatRupiah(transaction.total_bayar)}</strong></div>
             <div class="breakdown-row"><span>Metode bayar</span><strong>${escapeHTML(transaction.metode_bayar)}</strong></div>
-            <div class="breakdown-row"><span>Bukti pembayaran</span><strong>${escapeHTML(transaction.bukti_bayar || 'Tidak dilampirkan')}</strong></div>
-            <p class="breakdown-note">Yang tersimpan hanya nama file; berkas bukti belum diunggah ke server.</p>`;
+            ${receipt}`;
           modal.show();
         });
       });
@@ -1006,7 +1327,7 @@
     const today = todayString();
     const promos = dashboard.promotions.filter((promo) => promo.status_aktif && promo.tgl_mulai <= today && promo.tgl_selesai >= today);
     root.document.querySelector('#profile-promo-view').innerHTML = promos.length
-      ? promos.map((promo) => `<article class="surface-card surface-card--pad mb-2"><span class="eyebrow">INFO MAXGYM</span><h3 class="section-title mt-1">${escapeHTML(promo.judul)}</h3><p class="muted small mb-0">${escapeHTML(promo.deskripsi)}</p></article>`).join('')
+      ? promos.map((promo) => `<article class="surface-card surface-card--pad mb-2"><span class="eyebrow">INFO 3DGYM</span><h3 class="section-title mt-1">${escapeHTML(promo.judul)}</h3><p class="muted small mb-0">${escapeHTML(promo.deskripsi)}</p></article>`).join('')
       : `<div class="empty-state"><strong>Belum ada info aktif</strong><span>Belum ada informasi yang diterbitkan.</span></div>`;
 
     root.document.querySelector('[data-logout]').addEventListener('click', () => {
@@ -1297,7 +1618,7 @@
       message.setAttribute('role', 'alert');
       target.prepend(message);
     }
-    message.textContent = error.message || 'Layanan MaxGym tidak dapat dimuat.';
+    message.textContent = error.message || 'Layanan 3DGYM tidak dapat dimuat.';
     root.document.querySelector('main')?.querySelectorAll('button, input, select, textarea')
       .forEach((control) => { control.disabled = true; });
   }
@@ -1321,12 +1642,15 @@
       showStartupError(current.error);
       return;
     }
-    if (!current.data) {
-      root.location.replace('index.html');
+    const memberNavigation = root.document.querySelector('[data-member-only]');
+    setMemberNavigationVisibility(memberNavigation, current.data);
+    const startupRedirect = getStartupRedirect(page, current.data);
+    if (startupRedirect) {
+      root.location.replace(startupRedirect);
       return;
     }
-    if (current.data.role !== 'member') {
-      root.location.replace('admin/dashboard.html');
+    if (!current.data) {
+      await initProducts();
       return;
     }
     const gymSettings = await root.MaxGymData.getGymSettings();
@@ -1342,6 +1666,7 @@
     }
     if (page === 'dashboard') await initDashboard();
     else if (page === 'layanan') await initServices();
+    else if (page === 'produk') await initProducts();
     else if (page === 'riwayat') await initHistory();
     else if (page === 'profil') await initProfile();
   }
@@ -1351,6 +1676,8 @@
     login,
     loginMember,
     getSession,
+    getStartupRedirect,
+    setMemberNavigationVisibility,
     getCurrentSession,
     guardRoute,
     guardAdminRoute,
@@ -1376,9 +1703,15 @@
     initAuthPage,
     initDashboard,
     initServices,
+    initProducts,
     initHistory,
     initProfile,
     isMembershipActive,
+    canShowMemberReceipt,
+    buildReceiptMarkup,
+    submitWithPaymentProof,
+    submitMemberProductOrder,
+    updateProductCart,
   };
   Object.assign(api, { getGymSettings, renderGymFooters });
   root.MaxGymApp = api;
