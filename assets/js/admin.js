@@ -1046,7 +1046,15 @@
   function openDeleteConfirmation(title, description, action, doc = root.document) {
     pendingDeleteAction = action;
     const modal = doc?.querySelector?.('#admin-delete-confirm-modal');
-    if (!modal) return false;
+    if (!modal) {
+      if (typeof root.confirm === 'function' && root.confirm(`${title}\n\n${description}`)) {
+        pendingDeleteAction = null;
+        void action?.();
+        return true;
+      }
+      pendingDeleteAction = null;
+      return false;
+    }
     const titleElement = modal.querySelector('[data-admin-delete-confirm-title]')
       || modal.querySelector('#admin-delete-confirm-title');
     const descriptionElement = modal.querySelector('[data-admin-delete-confirm-description]');
@@ -1055,7 +1063,13 @@
     pendingDeleteAction = action;
     const Modal = root.bootstrap?.Modal;
     if (Modal?.getOrCreateInstance) Modal.getOrCreateInstance(modal).show?.();
-    else modal.classList?.add('show');
+    else if (typeof root.confirm === 'function' && root.confirm(`${title}\n\n${description}`)) {
+      pendingDeleteAction = null;
+      void action?.();
+    } else {
+      pendingDeleteAction = null;
+      modal.classList?.remove('show');
+    }
     return true;
   }
 
@@ -3412,10 +3426,17 @@
         const record = currentAdminData.memberAttendance.find((row) => row.id === id);
         if (!record) return;
         if (action === 'delete-member-attendance') {
-          try {
-            unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'member' }));
-            await renderActive('member-attendance');
-          } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
+          openDeleteConfirmation(
+            'Hapus absensi member?',
+            'Catatan absensi member ini akan dihapus permanen.',
+            async () => {
+              try {
+                unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'member' }));
+                await renderActive('member-attendance');
+              } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
+            },
+            doc,
+          );
         } else {
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal('member-attendance', id);
@@ -3424,10 +3445,17 @@
         const record = currentAdminData.employeeAttendance.find((row) => row.id === id);
         if (!record) return;
         if (action === 'delete-attendance') {
-          try {
-            unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'pegawai' }));
-            await renderActive('employee-attendance');
-          } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
+          openDeleteConfirmation(
+            'Hapus absensi pegawai?',
+            'Catatan absensi pegawai ini akan dihapus permanen.',
+            async () => {
+              try {
+                unwrapAdminResult(await adminDataAccess().deleteAttendanceRecord({ attendanceId: id, category: 'pegawai' }));
+                await renderActive('employee-attendance');
+              } catch (error) { setNotice(currentContainer, error.message || 'Absensi gagal dihapus.'); }
+            },
+            doc,
+          );
         } else {
           if (adminModalContext) adminModalContext.trigger = target;
           openAdminModal('employee-attendance', id);
@@ -4757,8 +4785,15 @@
           await renderActive('qr');
         } else if (action === 'delete-qr-record') {
           assertQrModuleAccess(session?.role);
-          unwrapAdminResult(await adminDataAccess().deleteAdminRecord('qr_codes', target.dataset.qrId));
-          await renderActive('qr');
+          openDeleteConfirmation(
+            'Hapus QR?',
+            'Record QR ini akan dihapus permanen.',
+            async () => {
+              unwrapAdminResult(await adminDataAccess().deleteAdminRecord('qr_codes', target.dataset.qrId));
+              await renderActive('qr');
+            },
+            doc,
+          );
         } else if (action === 'download-qr-archive') {
           assertQrModuleAccess(session?.role);
           await downloadQrArchiveFromData(target.dataset.category, currentAdminData, session?.role);
@@ -4809,8 +4844,15 @@
           else if (action === 'report-doc') downloadReportDoc(report);
           else downloadReportCsv(report);
         } else if (action === 'delete-pencairan-row') {
-          unwrapAdminResult(await adminDataAccess().deleteAdminRecord('payout_report_rows', target.dataset.id));
-          await renderActive('reports');
+          openDeleteConfirmation(
+            'Hapus baris pencairan?',
+            'Baris pencairan manual ini akan dihapus permanen.',
+            async () => {
+              unwrapAdminResult(await adminDataAccess().deleteAdminRecord('payout_report_rows', target.dataset.id));
+              await renderActive('reports');
+            },
+            doc,
+          );
         }
       } catch (error) {
         if (action === 'download-qr-image') {
